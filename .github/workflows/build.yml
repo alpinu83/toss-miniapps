@@ -1,0 +1,97 @@
+name: build-miniapps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ad_mode:
+        description: "광고 ID 종류 (test: 테스트 광고, live: 심사·출시용 운영 광고)"
+        required: true
+        default: test
+        type: choice
+        options: [test, live]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build-${{ github.ref }}-${{ github.event.inputs.ad_mode || 'test' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [onemin-habit, oneline-spend]
+    env:
+      AD_MODE: ${{ github.event.inputs.ad_mode || 'test' }}
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build (.ait)
+        env:
+          VITE_AD_MODE: ${{ env.AD_MODE }}
+        run: npm run build
+      - name: Check bundle
+        run: |
+          ls -la
+          test -f ${{ matrix.app }}.ait
+          echo "ad mode: $AD_MODE"
+          if [ "$AD_MODE" = "live" ]; then grep -q "ait.v2.live" -r dist; else grep -q "ait-ad-test-banner-id" -r dist; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-${{ env.AD_MODE }}
+          path: |
+            apps/${{ matrix.app }}/${{ matrix.app }}.ait
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: env.AD_MODE == 'test'
+        with:
+          name: web-${{ matrix.app }}
+          path: apps/${{ matrix.app }}/dist
+
+  preview:
+    # 테스트 광고 빌드만 미리보기 페이지로 올린다(일반 브라우저에서는 광고가 뜨지 않음).
+    if: github.event_name == 'push' || github.event.inputs.ad_mode == 'test'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: web-*
+          path: site
+      - name: Arrange site
+        run: |
+          cd site
+          for d in web-*; do mv "$d" "${d#web-}"; done
+          cat > index.html <<'EOF'
+          <!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>미니앱 미리보기</title>
+          <body style="font-family:sans-serif;padding:24px">
+          <h1>앱인토스 미니앱 미리보기</h1>
+          <p>일반 브라우저용 미리보기예요. 광고와 토스 기능은 토스 앱에서만 동작해요.</p>
+          <ul><li><a href="onemin-habit/">1분 습관 체크</a></li><li><a href="oneline-spend/">오늘 지출 한 줄</a></li></ul>
+          </body></html>
+          EOF
+          ls -R
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
