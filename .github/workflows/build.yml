@@ -11,6 +11,16 @@ on:
         default: test
         type: choice
         options: [test, live]
+      deploy:
+        description: "앱인토스 콘솔에 번들 업로드 (AIT_API_KEY 시크릿 사용)"
+        required: false
+        default: false
+        type: boolean
+      memo:
+        description: "콘솔 버전 메모"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -56,6 +66,23 @@ jobs:
           path: |
             apps/${{ matrix.app }}/${{ matrix.app }}.ait
           if-no-files-found: error
+      - name: Deploy to Apps in Toss console
+        if: github.event.inputs.deploy == 'true'
+        env:
+          AIT_API_KEY: ${{ secrets.AIT_API_KEY }}
+          MEMO: ${{ github.event.inputs.memo }}
+        run: |
+          if [ -z "$AIT_API_KEY" ]; then echo "AIT_API_KEY secret is missing"; exit 1; fi
+          NOTE="${MEMO:-$AD_MODE build ${GITHUB_SHA::7}}"
+          # 테스트용 접속 주소는 공개 로그에 남기지 않는다.
+          if npx ait deploy --api-key "$AIT_API_KEY" --location ${{ matrix.app }}.ait -m "$NOTE" > deploy.log 2>&1; then
+            echo "deploy ok (${{ matrix.app }}, $AD_MODE)"
+            grep -v -E "intoss-private|_deploymentId" deploy.log | tail -n 20 || true
+          else
+            echo "deploy failed"
+            grep -v -E "intoss-private|_deploymentId" deploy.log | tail -n 40 || true
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: env.AD_MODE == 'test'
         with:
