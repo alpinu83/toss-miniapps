@@ -117,6 +117,20 @@ const COOLDOWN_MS = 3 * 60 * 1000; // 너무 자주 나오지 않도록 3분에 
 let interLoaded = false;
 let interLoading = false;
 let lastShownAt = 0;
+let readyListener = null;
+
+// 지금 버튼을 누르면 광고가 나오는 상태인지. 버튼 문구에 미리 표시하는 데 쓴다.
+export function interstitialReady() {
+  return interLoaded && Date.now() - lastShownAt >= COOLDOWN_MS;
+}
+
+// 광고 준비 상태가 바뀔 때(불러옴, 보여 줌, 쿨다운 끝) 호출할 함수를 등록한다.
+export function onInterstitialChange(fn) {
+  readyListener = fn;
+}
+function notifyReady() {
+  if (readyListener) safe(() => readyListener(interstitialReady()));
+}
 
 function interSupported() {
   return safe(() => loadFullScreenAd.isSupported() && showFullScreenAd.isSupported(), false);
@@ -141,6 +155,10 @@ export function preloadInterstitial(done) {
           interLoaded = true;
           interLoading = false;
           clearTimeout(timer);
+          notifyReady();
+          // 쿨다운 중에 불러왔다면 쿨다운이 끝날 때 다시 알린다
+          const wait = COOLDOWN_MS - (Date.now() - lastShownAt);
+          if (wait > 0) setTimeout(notifyReady, wait + 50);
           finish();
         }
       },
@@ -153,14 +171,15 @@ export function preloadInterstitial(done) {
   );
 }
 
-// 화면 전환 시점에만 호출한다. 광고가 없거나 쿨다운 중이면 바로 next를 실행한다.
-export function showInterstitialThen(next) {
-  const now = Date.now();
-  if (!interLoaded || now - lastShownAt < COOLDOWN_MS) {
+// 화면 전환 시점에만 호출한다. allowAd는 버튼에 '광고 보고' 문구가 표시돼 있었는지.
+// 문구로 미리 알리지 않은 경우에는 광고를 띄우지 않는다.
+export function showInterstitialThen(next, allowAd = true) {
+  if (!allowAd || !interstitialReady()) {
     next();
     return;
   }
   interLoaded = false;
+  notifyReady();
   let moved = false;
   const go = () => {
     if (moved) return;

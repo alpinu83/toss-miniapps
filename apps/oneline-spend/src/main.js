@@ -5,6 +5,8 @@ import {
   setBackHandler,
   startAds,
   showInterstitialThen,
+  interstitialReady,
+  onInterstitialChange,
   dayKey,
   addDays,
   dateLabel,
@@ -167,10 +169,24 @@ function renderHome() {
     }
 
     <section class="more">
-      <button class="secondary" id="toMonth">이번 달 돌아보기</button>
-      <p class="hint">돌아보기 화면으로 넘어갈 때 광고가 나올 수 있어요.</p>
+      <button class="secondary" id="toMonth" data-ad="0">이번 달 돌아보기</button>
+      <p class="hint" id="toMonthHint"></p>
     </section>
   `;
+  updateMonthButton();
+}
+
+// 광고가 나올 차례면 버튼 자체에 'AD 광고 보고'를 붙여 누르기 전에 알 수 있게 한다.
+function updateMonthButton() {
+  const btn = document.getElementById('toMonth');
+  const hint = document.getElementById('toMonthHint');
+  if (!btn || !hint) return;
+  const ad = interstitialReady();
+  btn.dataset.ad = ad ? '1' : '0';
+  btn.innerHTML = ad ? '<span class="ad-badge">AD</span>광고 보고 이번 달 돌아보기' : '이번 달 돌아보기';
+  hint.textContent = ad
+    ? '버튼을 누르면 짧은 광고가 먼저 나오고, 닫으면 돌아보기 화면으로 이동해요.'
+    : '이번 달 합계와 많이 쓴 항목을 볼 수 있어요.';
 }
 
 function renderMonth() {
@@ -255,7 +271,7 @@ view.addEventListener('click', (e) => {
       input.value = `${t.dataset.fill} `;
       input.focus();
     }
-  } else if (t.id === 'toMonth') showInterstitialThen(goMonth);
+  } else if (t.id === 'toMonth') showInterstitialThen(goMonth, t.dataset.ad === '1');
 });
 
 view.addEventListener('submit', (e) => {
@@ -271,5 +287,6 @@ view.addEventListener('submit', (e) => {
   state = await loadJSON(KEY, { items: [] });
   if (!Array.isArray(state.items)) state.items = [];
   render();
+  onInterstitialChange(updateMonthButton);
   startAds(document.getElementById('ad-banner'));
 })();

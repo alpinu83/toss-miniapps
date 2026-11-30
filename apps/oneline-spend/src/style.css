@@ -414,3 +414,16 @@ button {
   color: var(--sub);
   font-size: 11px;
 }
+
+/* 광고 안내 배지 */
+.ad-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  vertical-align: 2px;
+}
