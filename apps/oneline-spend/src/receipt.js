@@ -95,7 +95,9 @@ export async function readReceipt(dataUri, onProgress) {
   try {
     const worker = await getWorker();
     const { data } = await worker.recognize(dataUri);
-    return parseReceipt((data && data.text) || '');
+    const text = (data && data.text) || '';
+    window.__lastReceiptText = text; // 미리보기에서 인식 결과를 점검할 때 쓴다
+    return parseReceipt(text);
   } finally {
     progressCb = null;
   }
@@ -137,8 +139,9 @@ export function parseReceipt(text) {
   for (const key of TOTAL_KEYS) {
     for (let i = 0; i < lines.length && !amount; i += 1) {
       if (!key.test(lines[i]) || /부가세|과세|면세/.test(lines[i])) continue;
-      // 금액이 같은 줄이나 바로 다음 줄에 오는 영수증이 많다
-      const nums = numbersIn(lines[i]).concat(i + 1 < lines.length ? numbersIn(lines[i + 1]) : []);
+      // 금액은 보통 같은 줄에 있다. 같은 줄에 없을 때만, 숫자만 있는 다음 줄을 본다.
+      let nums = numbersIn(lines[i]);
+      if (!nums.length && i + 1 < lines.length && !/[가-힣A-Za-z]/.test(lines[i + 1])) nums = numbersIn(lines[i + 1]);
       if (nums.length) amount = Math.max(...nums);
     }
     if (amount) break;
