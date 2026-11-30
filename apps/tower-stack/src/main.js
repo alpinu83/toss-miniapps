@@ -34,7 +34,9 @@ const g = canvas.getContext('2d');
 const $ = (id) => document.getElementById(id);
 
 let save = { best: 0, games: 0, sound: true, badges: [], daily: { date: '', tries: 0, best: 0, bonus: 0 } };
-let W = 0;
+let W = 0; // 게임판 폭(넓은 화면에서는 가운데 세로 영역만 사용)
+let FW = 0; // 전체 화면 폭
+let OX = 0; // 게임판 왼쪽 여백
 let H = 0;
 let DPR = 1;
 let BH = 30;
@@ -74,9 +76,11 @@ function seeded(seedStr) {
 
 function resize() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
-  W = window.innerWidth;
+  FW = window.innerWidth;
+  W = Math.min(FW, 540);
+  OX = Math.round((FW - W) / 2);
   H = window.innerHeight;
-  canvas.width = Math.floor(W * DPR);
+  canvas.width = Math.floor(FW * DPR);
   canvas.height = Math.floor(H * DPR);
   g.setTransform(DPR, 0, 0, DPR, 0, 0);
   BH = Math.max(24, Math.min(36, Math.round(H / 26)));
@@ -329,11 +333,11 @@ function sky(floors) {
   grad.addColorStop(0, `hsl(${top[0]} ${top[1]}% ${top[2]}%)`);
   grad.addColorStop(1, `hsl(${bot[0]} ${bot[1]}% ${bot[2]}%)`);
   g.fillStyle = grad;
-  g.fillRect(0, 0, W, H);
+  g.fillRect(0, 0, FW, H);
   const night = Math.max(0, Math.min(1, (floors - 150) / 60));
   if (night > 0) {
     g.fillStyle = `rgba(255,255,255,${0.8 * night})`;
-    for (const s of stars) g.fillRect(s.x * W, s.y * H, s.r, s.r);
+    for (const s of stars) g.fillRect(s.x * FW, s.y * H, s.r, s.r);
   }
 }
 
@@ -360,9 +364,11 @@ function frame() {
   sky(top);
 
   g.save();
+  g.translate(OX, 0);
+  g.save();
   g.translate(0, camY);
   g.fillStyle = 'rgba(0,0,0,0.18)';
-  g.fillRect(0, groundY(), W, H);
+  g.fillRect(-OX, groundY(), FW, H);
   // 랜드마크 높이 표시선
   g.font = '600 12px sans-serif';
   for (const l of LANDMARKS) {
@@ -426,6 +432,7 @@ function frame() {
     }
     g.globalAlpha = 1;
   }
+  g.restore();
   requestAnimationFrame(frame);
 }
 
