@@ -75,7 +75,7 @@ jobs:
       - name: Deploy to Apps in Toss console
         if: github.event.inputs.deploy == 'true' && (github.event.inputs.only_app == '' || github.event.inputs.only_app == matrix.app)
         env:
-          AIT_API_KEY: ${{ secrets.AIT_API_KEY }}
+          AIT_API_KEY: ${{ secrets.AIT_API_KEY_ALL || secrets.AIT_API_KEY }}
           MEMO: ${{ github.event.inputs.memo }}
         run: |
           if [ -z "$AIT_API_KEY" ]; then echo "AIT_API_KEY secret is missing"; exit 1; fi
