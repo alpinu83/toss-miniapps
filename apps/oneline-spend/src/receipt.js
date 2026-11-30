@@ -132,7 +132,8 @@ function numbersIn(line) {
 export function parseReceipt(text) {
   const lines = String(text)
     .split(/\r?\n/)
-    .map((l) => l.trim())
+    // 숫자 사이의 O/o는 0을 잘못 읽은 경우가 많다
+    .map((l) => l.trim().replace(/(\d[,.]?)[Oo]/g, '$10').replace(/[Oo](?=[,.]?\d)/g, '0'))
     .filter(Boolean);
 
   let amount = 0;
