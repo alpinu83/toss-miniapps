@@ -427,3 +427,26 @@ button {
   font-weight: 700;
   vertical-align: 2px;
 }
+
+/* 영수증으로 채우기 */
+.receipt {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.tonal {
+  flex: 1;
+  height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: #f2f4f6;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+.sub-label {
+  margin: 14px 0 0;
+  color: var(--sub);
+  font-size: 13px;
+}

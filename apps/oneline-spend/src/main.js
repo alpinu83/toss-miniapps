@@ -12,6 +12,7 @@ import {
   dateLabel,
   escapeHtml,
 } from './platform.js';
+import { pickReceiptImage, readReceipt } from './receipt.js';
 
 const KEY = 'oneline-spend:v1';
 const KEEP_DAYS = 400; // 1년 남짓만 보관
@@ -98,17 +99,56 @@ function removeItem(id) {
   render();
 }
 
-function recentTexts() {
+// 자주 쓴 내용을 마지막 금액과 함께 돌려준다. 누르면 내용·금액이 한 번에 채워진다.
+function recentItems() {
+  const count = new Map();
+  for (const x of state.items) count.set(x.text, (count.get(x.text) || 0) + 1);
   const seen = new Set();
   const out = [];
-  for (let i = state.items.length - 1; i >= 0 && out.length < 4; i -= 1) {
-    const t = state.items[i].text;
-    if (!seen.has(t)) {
-      seen.add(t);
-      out.push(t);
-    }
+  for (let i = state.items.length - 1; i >= 0; i -= 1) {
+    const x = state.items[i];
+    if (seen.has(x.text)) continue;
+    seen.add(x.text);
+    out.push({ text: x.text, amount: x.amount, n: count.get(x.text) || 0, last: i });
   }
-  return out;
+  return out.sort((a, b) => b.n - a.n || b.last - a.last).slice(0, 6);
+}
+
+function setOcrStatus(text) {
+  const el = document.getElementById('ocrStatus');
+  if (el) el.textContent = text || '';
+}
+
+let ocrBusy = false;
+async function fillFromReceipt(source) {
+  if (ocrBusy) return;
+  ocrBusy = true;
+  message = '';
+  try {
+    const uri = await pickReceiptImage(source);
+    if (!uri) return; // 사용자가 취소
+    setOcrStatus('영수증을 읽고 있어요. 처음에는 조금 걸려요.');
+    const r = await readReceipt(uri, (p) => setOcrStatus(`영수증을 읽고 있어요. ${Math.round(p * 100)}%`));
+    const input = document.getElementById('line');
+    if (!r.amount) {
+      setOcrStatus('금액을 찾지 못했어요. 내용과 금액을 직접 적어 주세요.');
+      if (input && r.store !== '영수증') input.value = `${r.store} `;
+      return;
+    }
+    if (input) {
+      input.value = `${r.store} ${r.amount}`;
+      input.focus();
+    }
+    setOcrStatus('영수증에서 읽었어요. 맞는지 확인하고 틀린 부분만 고친 뒤 기록을 눌러 주세요.');
+  } catch (e) {
+    setOcrStatus(
+      e && e.denied
+        ? '권한을 허용하지 않아 사진을 불러오지 못했어요. 직접 입력해도 돼요.'
+        : '영수증을 읽지 못했어요. 직접 입력하거나 다시 찍어 주세요.',
+    );
+  } finally {
+    ocrBusy = false;
+  }
 }
 
 function renderHome() {
@@ -137,8 +177,11 @@ function renderHome() {
     })
     .join('');
 
-  const chips = recentTexts()
-    .map((t) => `<button class="chip" data-fill="${escapeHtml(t)}">${escapeHtml(t)}</button>`)
+  const chips = recentItems()
+    .map(
+      (x) =>
+        `<button class="chip" data-fill="${escapeHtml(`${x.text} ${x.amount}`)}">${escapeHtml(x.text)} ${won(x.amount)}</button>`,
+    )
     .join('');
 
   view.innerHTML = `
@@ -159,7 +202,12 @@ function renderHome() {
         <button type="submit" class="primary small">기록</button>
       </form>
       ${message ? `<p class="error">${escapeHtml(message)}</p>` : '<p class="hint">내용과 금액을 한 줄로 적어요. 예) 커피 4,500원, 택시 1만2천</p>'}
-      ${chips ? `<div class="chips">${chips}</div>` : ''}
+      <div class="receipt">
+        <button type="button" class="tonal" data-receipt="camera">영수증 찍기</button>
+        <button type="button" class="tonal" data-receipt="album">앨범에서 고르기</button>
+      </div>
+      <p class="hint" id="ocrStatus">영수증 사진을 올리면 가게 이름과 금액을 채워 드려요. 사진은 휴대폰 밖으로 보내지 않아요.</p>
+      ${chips ? `<p class="sub-label">자주 쓴 항목 (누르면 바로 채워져요)</p><div class="chips">${chips}</div>` : ''}
     </section>
 
     ${
@@ -268,9 +316,11 @@ view.addEventListener('click', (e) => {
   else if (t.dataset.fill) {
     const input = document.getElementById('line');
     if (input) {
-      input.value = `${t.dataset.fill} `;
+      input.value = t.dataset.fill;
       input.focus();
     }
+  } else if (t.dataset.receipt) {
+    fillFromReceipt(t.dataset.receipt);
   } else if (t.id === 'toMonth') showInterstitialThen(goMonth, t.dataset.ad === '1');
 });
 
