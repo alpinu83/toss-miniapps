@@ -3,18 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>블록 채우기 퍼즐</title>
+    <title>보석 캐는 블록퍼즐</title>
   </head>
   <body>
     <canvas id="game"></canvas>
-    <div class="hud"><div class="score" id="score">0</div></div>
+    <div class="hud"><div class="score" id="score">0</div><div class="best" id="sub"></div></div>
     <button type="button" class="icon-btn" id="sound">소리 켬</button>
 
     <section class="overlay" id="menu">
-      <h1>블록 채우기 퍼즐</h1>
-      <p id="menuBest">블록을 끌어 줄을 채우면 사라져요</p>
-      <div class="btns"><button type="button" class="btn primary" id="startBtn">시작하기</button></div>
-      <p class="hint">가로·세로 한 줄을 채우면 사라져요. 여러 줄을 한 번에 지우면 점수가 크게 올라요.</p>
+      <h1>보석 캐는 블록퍼즐</h1>
+      <p id="menuBest">블록을 끌어 줄을 채우고 보석을 캐내세요</p>
+      <div class="btns"><button type="button" class="btn primary" id="startBtn">광산 모드 시작</button><button type="button" class="btn ghost" id="endlessBtn">무한 모드</button></div>
+      <p class="hint">줄을 채워 지우면 그 줄에 박힌 보석을 캐요. 보석을 모두 캐면 다음 스테이지! 같은 색으로만 한 줄을 채우면 점수 2배.</p>
     </section>
 
     <section class="overlay" id="over" hidden>
@@ -28,6 +28,13 @@
         <button type="button" class="btn ghost" id="home">처음으로</button>
       </div>
       <p class="hint" id="retryHint"></p>
+    </section>
+
+    <section class="overlay" id="clear" hidden>
+      <h1 id="clearTitle">스테이지 클리어!</h1>
+      <p id="clearSub"></p>
+      <div class="btns"><button type="button" class="btn primary" id="nextStage" data-ad="0">다음 스테이지</button></div>
+      <p class="hint" id="clearHint"></p>
     </section>
 
     <div id="ad-banner" class="ad-slot" hidden></div>
