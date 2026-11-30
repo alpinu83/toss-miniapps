@@ -1,0 +1,198 @@
+:root {
+  color-scheme: dark;
+  --blue: #3182f6;
+  --text: #ffffff;
+  --sub: rgba(255, 255, 255, 0.72);
+  --top: calc(env(safe-area-inset-top, 0px) + 56px);
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0b1020;
+  color: var(--text);
+  font-family: 'Toss Product Sans', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Pretendard', 'Noto Sans KR', sans-serif;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+#game {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.hud {
+  position: fixed;
+  top: var(--top);
+  left: 0;
+  right: 0;
+  text-align: center;
+  pointer-events: none;
+  z-index: 5;
+}
+.hud .score {
+  font-size: 56px;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.hud .best {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--sub);
+}
+.icon-btn {
+  position: fixed;
+  top: var(--top);
+  left: 16px;
+  z-index: 8;
+  border: 0;
+  border-radius: 12px;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--top) 24px calc(140px + env(safe-area-inset-bottom, 0px));
+  background: rgba(8, 12, 28, 0.55);
+  text-align: center;
+}
+.overlay[hidden] {
+  display: none;
+}
+.overlay h1 {
+  margin: 0 0 8px;
+  font-size: 34px;
+  font-weight: 800;
+}
+.overlay p {
+  margin: 0 0 6px;
+  color: var(--sub);
+  font-size: 15px;
+}
+.overlay .big {
+  font-size: 64px;
+  font-weight: 800;
+  margin: 8px 0;
+  color: #fff;
+}
+.btns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 320px;
+  margin-top: 22px;
+}
+.btn {
+  height: 54px;
+  border: 0;
+  border-radius: 16px;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  color: #fff;
+}
+.btn.primary {
+  background: var(--blue);
+}
+.btn.ghost {
+  background: rgba(255, 255, 255, 0.16);
+}
+.btn.reward {
+  background: #ffb020;
+  color: #1b1b1b;
+}
+.ad-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  font-size: 12px;
+  vertical-align: 2px;
+}
+.hint {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--sub);
+}
+/* 배너: 화면 맨 아래에만 (메뉴·결과 화면에서만 보임) */
+.ad-slot {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: env(safe-area-inset-bottom, 0px);
+  width: 100%;
+  z-index: 12;
+}
+.ad-slot[hidden] {
+  display: none;
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.modal {
+  width: 100%;
+  max-width: 320px;
+  background: #fff;
+  color: #191f28;
+  border-radius: 20px;
+  padding: 24px 20px 20px;
+  text-align: center;
+}
+.modal h2 {
+  margin: 0 0 6px;
+  font-size: 19px;
+}
+.modal p {
+  margin: 0;
+  color: #6b7684;
+  font-size: 14px;
+}
+.modal-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 18px;
+}
+.modal-actions .btn {
+  flex: 1;
+  height: 48px;
+  font-size: 16px;
+}
+.modal-actions .btn.ghost {
+  background: #f2f4f6;
+  color: #333d4b;
+}
+
+/* 플레이 중에는 배너를 숨겨 잘못 누르는 일이 없게 */
+body.playing .ad-slot {
+  visibility: hidden;
+  pointer-events: none;
+}
+
