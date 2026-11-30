@@ -63,14 +63,14 @@ jobs:
       - name: Check bundle
         run: |
           ls -la
-          test -f ${{ matrix.app }}.ait
+          ls *.ait
           echo "ad mode: $AD_MODE"
           if [ "$AD_MODE" = "live" ]; then grep -q "ait.v2.live" -r dist; else grep -q "ait-ad-test-banner-id" -r dist; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app }}-${{ env.AD_MODE }}
           path: |
-            apps/${{ matrix.app }}/${{ matrix.app }}.ait
+            apps/${{ matrix.app }}/*.ait
           if-no-files-found: error
       - name: Deploy to Apps in Toss console
         if: github.event.inputs.deploy == 'true' && (github.event.inputs.only_app == '' || github.event.inputs.only_app == matrix.app)
@@ -81,7 +81,7 @@ jobs:
           if [ -z "$AIT_API_KEY" ]; then echo "AIT_API_KEY secret is missing"; exit 1; fi
           NOTE="${MEMO:-$AD_MODE build ${GITHUB_SHA::7}}"
           # 테스트용 접속 주소는 공개 로그에 남기지 않는다.
-          if npx ait deploy --api-key "$AIT_API_KEY" --location ${{ matrix.app }}.ait -m "$NOTE" > deploy.log 2>&1; then
+          if npx ait deploy --api-key "$AIT_API_KEY" --location "$(ls *.ait | head -n1)" -m "$NOTE" > deploy.log 2>&1; then
             echo "deploy ok (${{ matrix.app }}, $AD_MODE)"
             grep -v -E "intoss-private|_deploymentId" deploy.log | tail -n 20 || true
           else
