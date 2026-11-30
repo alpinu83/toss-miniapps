@@ -21,7 +21,7 @@ on:
         required: false
         default: ""
         type: choice
-        options: ["", onemin-habit, oneline-spend]
+        options: ["", onemin-habit, oneline-spend, tower-stack, block-fill]
       memo:
         description: "콘솔 버전 메모"
         required: false
@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [onemin-habit, oneline-spend]
+        app: [onemin-habit, oneline-spend, tower-stack, block-fill]
     env:
       AD_MODE: ${{ github.event.inputs.ad_mode || 'test' }}
     defaults:
@@ -118,7 +118,7 @@ jobs:
           <body style="font-family:sans-serif;padding:24px">
           <h1>앱인토스 미니앱 미리보기</h1>
           <p>일반 브라우저용 미리보기예요. 광고와 토스 기능은 토스 앱에서만 동작해요.</p>
-          <ul><li><a href="onemin-habit/">1분 습관 체크</a></li><li><a href="oneline-spend/">오늘 지출 한 줄</a></li></ul>
+          <ul><li><a href="onemin-habit/">1분 습관 체크</a></li><li><a href="oneline-spend/">오늘 지출 한 줄</a></li><li><a href="tower-stack/">탑 쌓기 챌린지 (게임)</a></li><li><a href="block-fill/">블록 채우기 퍼즐 (게임)</a></li></ul>
           </body></html>
           EOF
           ls -R
