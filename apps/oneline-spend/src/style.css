@@ -450,3 +450,54 @@ button {
   color: var(--sub);
   font-size: 13px;
 }
+
+/* 확인 시트 (항목명·금액 확인 후 저장) */
+.receipt-main {
+  flex: 2;
+  height: 48px;
+}
+.receipt .tonal {
+  height: 48px;
+}
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: flex-end;
+  z-index: 50;
+}
+.sheet {
+  width: 100%;
+  background: #fff;
+  border-radius: 20px 20px 0 0;
+  padding: 24px 20px calc(20px + env(safe-area-inset-bottom));
+}
+.sheet h2 {
+  margin-bottom: 8px;
+}
+.field {
+  display: block;
+  margin-top: 12px;
+}
+.field span {
+  display: block;
+  font-size: 13px;
+  color: var(--sub);
+  margin-bottom: 6px;
+}
+.field input {
+  width: 100%;
+}
+.sheet-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+.sheet-actions .tonal {
+  flex: 1;
+  height: 52px;
+}
+.sheet-actions .primary {
+  flex: 2;
+}

@@ -65,6 +65,85 @@ function sumOf(list) {
   return list.reduce((a, x) => a + x.amount, 0);
 }
 
+function addItem(text, amount) {
+  const now = new Date();
+  state.items.push({
+    id: `s${now.getTime().toString(36)}`,
+    day: dayKey(now),
+    text: String(text || '지출').trim().slice(0, 30) || '지출',
+    amount: Math.round(amount),
+    at: now.getTime(),
+  });
+  const cutoff = dayKey(addDays(now, -KEEP_DAYS));
+  state.items = state.items.filter((x) => x.day >= cutoff);
+  save();
+}
+
+// ── 확인 시트: 영수증·자주 쓴 항목으로 채운 항목명·금액을 확인하고 틀린 부분만 고쳐 저장 ──
+let sheetOpen = false;
+function openSheet({ text = '', amount = '', note = '' } = {}) {
+  closeSheet(true);
+  sheetOpen = true;
+  const el = document.createElement('div');
+  el.id = 'sheet';
+  el.className = 'sheet-backdrop';
+  el.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <h2 id="sheetTitle">이대로 기록할까요?</h2>
+      ${note ? `<p class="hint">${escapeHtml(note)}</p>` : ''}
+      <label class="field"><span>항목명</span><input id="sheetText" maxlength="30" value="${escapeHtml(text)}" placeholder="예) 점심" autocomplete="off" /></label>
+      <label class="field"><span>금액(원)</span><input id="sheetAmount" inputmode="numeric" maxlength="12" value="${amount ? Number(amount).toLocaleString('ko-KR') : ''}" placeholder="예) 9,000" autocomplete="off" /></label>
+      <p class="error" id="sheetError"></p>
+      <div class="sheet-actions">
+        <button type="button" class="tonal" data-sheet="cancel">취소</button>
+        <button type="button" class="primary" data-sheet="save">저장</button>
+      </div>
+    </div>`;
+  document.body.appendChild(el);
+  // 시트가 열려 있을 때 뒤로가기는 시트만 닫음
+  setBackHandler(() => closeSheet());
+  const focusEl = document.getElementById(amount ? 'sheetText' : 'sheetAmount');
+  if (focusEl && !amount) focusEl.focus();
+}
+function closeSheet(silent) {
+  const el = document.getElementById('sheet');
+  if (el) el.remove();
+  if (!sheetOpen) return;
+  sheetOpen = false;
+  if (!silent) setBackHandler(screen === 'month' ? goHome : null);
+}
+function saveSheet() {
+  const text = (document.getElementById('sheetText')?.value || '').trim();
+  const amount = Number(String(document.getElementById('sheetAmount')?.value || '').replace(/[^\d]/g, ''));
+  const err = document.getElementById('sheetError');
+  if (!amount) {
+    if (err) err.textContent = '금액을 적어 주세요.';
+    return;
+  }
+  if (amount > 100000000) {
+    if (err) err.textContent = '금액이 너무 커요. 다시 확인해 주세요.';
+    return;
+  }
+  addItem(text || '지출', amount);
+  closeSheet();
+  message = '';
+  render();
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sheet]');
+  if (b) {
+    if (b.dataset.sheet === 'save') saveSheet();
+    else closeSheet();
+    return;
+  }
+  if (e.target.id === 'sheet') closeSheet();
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'sheetAmount') return;
+  const digits = e.target.value.replace(/[^\d]/g, '');
+  e.target.value = digits ? Number(digits).toLocaleString('ko-KR') : '';
+});
+
 function addLine(raw) {
   const parsed = parseLine(raw);
   if (!parsed) {
@@ -77,18 +156,8 @@ function addLine(raw) {
     render();
     return false;
   }
-  const now = new Date();
-  state.items.push({
-    id: `s${now.getTime().toString(36)}`,
-    day: dayKey(now),
-    text: parsed.text.slice(0, 30),
-    amount: parsed.amount,
-    at: now.getTime(),
-  });
-  const cutoff = dayKey(addDays(now, -KEEP_DAYS));
-  state.items = state.items.filter((x) => x.day >= cutoff);
+  addItem(parsed.text, parsed.amount);
   message = '';
-  save();
   render();
   return true;
 }
@@ -129,17 +198,12 @@ async function fillFromReceipt(source) {
     if (!uri) return; // 사용자가 취소
     setOcrStatus('영수증을 읽고 있어요. 처음에는 조금 걸려요.');
     const r = await readReceipt(uri, (p) => setOcrStatus(`영수증을 읽고 있어요. ${Math.round(p * 100)}%`));
-    const input = document.getElementById('line');
+    setOcrStatus('');
     if (!r.amount) {
-      setOcrStatus('금액을 찾지 못했어요. 내용과 금액을 직접 적어 주세요.');
-      if (input && r.store !== '영수증') input.value = `${r.store} `;
+      openSheet({ text: r.store !== '영수증' ? r.store : '', note: '금액을 찾지 못했어요. 금액만 적어 주세요.' });
       return;
     }
-    if (input) {
-      input.value = `${r.store} ${r.amount}`;
-      input.focus();
-    }
-    setOcrStatus('영수증에서 읽었어요. 맞는지 확인하고 틀린 부분만 고친 뒤 기록을 눌러 주세요.');
+    openSheet({ text: r.store !== '영수증' ? r.store : '', amount: r.amount, note: '영수증에서 읽었어요. 맞는지 확인하고 틀린 부분만 고쳐 주세요.' });
   } catch (e) {
     setOcrStatus(
       e && e.denied
@@ -180,7 +244,7 @@ function renderHome() {
   const chips = recentItems()
     .map(
       (x) =>
-        `<button class="chip" data-fill="${escapeHtml(`${x.text} ${x.amount}`)}">${escapeHtml(x.text)} ${won(x.amount)}</button>`,
+        `<button class="chip" data-quick-text="${escapeHtml(x.text)}" data-quick-amount="${x.amount}">${escapeHtml(x.text)} ${won(x.amount)}</button>`,
     )
     .join('');
 
@@ -197,17 +261,23 @@ function renderHome() {
     </section>
 
     <section class="card">
+      <h2>입력 없이 기록하기</h2>
+      <p class="hint">영수증 사진을 고르면 항목명과 금액을 채워 드려요. 확인하고 저장만 누르면 돼요.</p>
+      <div class="receipt">
+        <button type="button" class="primary receipt-main" data-receipt="album">영수증 사진 불러오기</button>
+        <button type="button" class="tonal" data-receipt="camera">지금 찍기</button>
+      </div>
+      <p class="hint" id="ocrStatus">사진은 휴대폰 안에서만 읽고 밖으로 보내지 않아요.</p>
+      ${chips ? `<p class="sub-label">자주 쓴 항목 (누르면 항목명·금액이 채워져요)</p><div class="chips">${chips}</div>` : ''}
+    </section>
+
+    <section class="card">
+      <h2>직접 한 줄로 적기</h2>
       <form class="add" id="add">
         <input id="line" maxlength="40" placeholder="예) 점심 9000" autocomplete="off" enterkeyhint="done" />
         <button type="submit" class="primary small">기록</button>
       </form>
       ${message ? `<p class="error">${escapeHtml(message)}</p>` : '<p class="hint">내용과 금액을 한 줄로 적어요. 예) 커피 4,500원, 택시 1만2천</p>'}
-      <div class="receipt">
-        <button type="button" class="tonal" data-receipt="camera">영수증 찍기</button>
-        <button type="button" class="tonal" data-receipt="album">앨범에서 고르기</button>
-      </div>
-      <p class="hint" id="ocrStatus">영수증 사진을 올리면 가게 이름과 금액을 채워 드려요. 사진은 휴대폰 밖으로 보내지 않아요.</p>
-      ${chips ? `<p class="sub-label">자주 쓴 항목 (누르면 바로 채워져요)</p><div class="chips">${chips}</div>` : ''}
     </section>
 
     ${
@@ -313,12 +383,8 @@ view.addEventListener('click', (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.remove) removeItem(t.dataset.remove);
-  else if (t.dataset.fill) {
-    const input = document.getElementById('line');
-    if (input) {
-      input.value = t.dataset.fill;
-      input.focus();
-    }
+  else if (t.dataset.quickText !== undefined) {
+    openSheet({ text: t.dataset.quickText, amount: Number(t.dataset.quickAmount) || '', note: '자주 쓴 항목으로 채웠어요. 금액이 다르면 고쳐 주세요.' });
   } else if (t.dataset.receipt) {
     fillFromReceipt(t.dataset.receipt);
   } else if (t.id === 'toMonth') showInterstitialThen(goMonth, t.dataset.ad === '1');
