@@ -1,0 +1,37 @@
+{
+  "name": "서울 탑 쌓기",
+  "short_name": "서울 탑 쌓기",
+  "description": "블록을 정확히 겹쳐 쌓아 N서울타워, 63빌딩, 롯데월드타워 높이를 돌파하는 탑 쌓기 게임",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1d2b64",
+  "theme_color": "#1d2b64",
+  "categories": [
+    "games",
+    "entertainment"
+  ],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
