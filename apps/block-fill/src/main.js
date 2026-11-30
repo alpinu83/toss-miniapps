@@ -16,7 +16,9 @@ import {
   openLeaderboard,
 } from './game-platform.js';
 
+// ── 보석 캐는 블록퍼즐: 판에 박힌 보석을 줄 지우기로 캐내는 스테이지 + 같은 색 한 줄 보너스 + 무한 모드 ──
 const KEY = 'block-fill:v1';
+const GEM = '#gem';
 const N = 8;
 const canvas = document.getElementById('game');
 const g = canvas.getContext('2d');
@@ -49,7 +51,11 @@ const SHAPES = [
 ];
 const COLORS = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#38d9a9', '#4dabf7', '#748ffc', '#da77f2', '#f783ac'];
 
-let save = { best: 0, games: 0, sound: true };
+let save = { best: 0, games: 0, sound: true, stage: 1, gems: 0 };
+let mode = 'mine'; // mine | endless
+let stage = 1;
+let gemsLeft = 0;
+let gemsGot = 0;
 let W = 0;
 let H = 0;
 let DPR = 1;
@@ -85,6 +91,14 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
+function seeded(seed) {
+  let h = 2166136261 ^ seed;
+  return () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return ((h ^= h >>> 16) >>> 0) / 4294967296;
+  };
+}
 const rnd = (n) => Math.floor(Math.random() * n);
 const bounds = (cells) => ({ w: Math.max(...cells.map((c) => c[0])) + 1, h: Math.max(...cells.map((c) => c[1])) + 1 });
 function fits(cells, gx, gy) {
@@ -109,15 +123,40 @@ function refill(pool) {
   }
 }
 
-function reset() {
+function setupStage(n) {
   grid = Array.from({ length: N }, () => Array(N).fill(null));
+  stage = n;
+  gemsGot = 0;
+  if (mode === 'mine') {
+    // 스테이지마다 같은 배치(모두 같은 판): 보석 수는 스테이지가 오를수록 늘어남
+    const r = seeded(n * 7919);
+    const count = Math.min(3 + n, 16);
+    let placed = 0;
+    let guard = 0;
+    while (placed < count && guard < 500) {
+      guard += 1;
+      const x = Math.floor(r() * N);
+      const y = Math.floor(r() * N);
+      if (grid[y][x]) continue;
+      grid[y][x] = GEM;
+      placed += 1;
+    }
+    gemsLeft = placed;
+  } else gemsLeft = 0;
+  refill();
+  updateHud();
+}
+function reset(startStage = 1) {
   score = 0;
   shown = 0;
   combo = 0;
   continued = false;
   flashes = [];
   pops = [];
-  refill();
+  setupStage(startStage);
+}
+function updateHud() {
+  $('sub').textContent = mode === 'mine' ? `스테이지 ${stage} · 남은 보석 ${gemsLeft}개` : `무한 모드 · 최고 ${save.best.toLocaleString()}점`;
 }
 
 function slotRect(i) {
@@ -153,13 +192,28 @@ function place(i, gx, gy) {
   const lines = rows.length + cols.length;
   if (lines) {
     combo += 1;
-    const gain = lines * 10 * lines * Math.min(combo, 8);
+    let gain = lines * 10 * lines * Math.min(combo, 8);
+    // 같은 색으로만 채운 줄이면 2배
+    const lineCells = [...rows.map((y) => grid[y]), ...cols.map((x) => grid.map((r) => r[x]))];
+    const mono = lineCells.some((cells) => { const cs = cells.filter((c) => c !== GEM); return cs.length >= 4 && cs.every((c) => c === cs[0]); });
+    if (mono) gain *= 2;
+    let got = 0;
+    const seen = new Set();
+    for (const y of rows) for (let x = 0; x < N; x += 1) if (grid[y][x] === GEM && !seen.has(`${x},${y}`)) { seen.add(`${x},${y}`); got += 1; }
+    for (const x of cols) for (let y = 0; y < N; y += 1) if (grid[y][x] === GEM && !seen.has(`${x},${y}`)) { seen.add(`${x},${y}`); got += 1; }
+    if (got) {
+      gain += got * 50;
+      gemsLeft -= got;
+      gemsGot += got;
+      save.gems += got;
+    }
     score += gain;
     for (const y of rows) for (let x = 0; x < N; x += 1) flashes.push({ x, y, c: grid[y][x], t: 1 });
     for (const x of cols) for (let y = 0; y < N; y += 1) flashes.push({ x, y, c: grid[y][x], t: 1 });
     for (const y of rows) grid[y] = Array(N).fill(null);
     for (const x of cols) for (let y = 0; y < N; y += 1) grid[y][x] = null;
-    pops.push({ text: combo > 1 ? `${lines}줄! 콤보 x${combo}` : `${lines}줄!`, sub: `+${gain}`, t: 1 });
+    pops.push({ text: got ? `보석 ${got}개 캐냄!` : mono ? '같은 색 보너스 x2!' : combo > 1 ? `${lines}줄! 콤보 x${combo}` : `${lines}줄!`, sub: `+${gain}`, t: 1 });
+    updateHud();
     [0, 1, 2].slice(0, Math.min(3, lines)).forEach((k) => setTimeout(() => tone(660 + k * 180 + combo * 40, 0.12, 'triangle', 0.14), k * 70));
     haptic(lines >= 2 ? 'success' : 'tickMedium');
   } else {
@@ -167,8 +221,44 @@ function place(i, gx, gy) {
     tone(300, 0.05, 'square', 0.07);
     haptic('tickWeak');
   }
+  if (mode === 'mine' && gemsLeft <= 0) {
+    setTimeout(stageClear, 600);
+    return;
+  }
   if (tray.every((t) => !t)) refill();
   if (!tray.some((t) => t && fitsAnywhere(t.cells))) setTimeout(gameOver, 500);
+}
+
+function stageClear() {
+  if (state !== 'play') return;
+  state = 'clear';
+  document.body.classList.remove('playing');
+  if (stage + 1 > save.stage) save.stage = stage + 1;
+  if (score > save.best) save.best = score;
+  saveJSON(KEY, save);
+  [0, 1, 2, 3].forEach((k) => setTimeout(() => tone(660 + k * 160, 0.14, 'triangle', 0.15), k * 90));
+  haptic('confetti');
+  $('clear').hidden = false;
+  $('clearTitle').textContent = `스테이지 ${stage} 클리어!`;
+  $('clearSub').textContent = `보석 ${gemsGot}개를 모두 캐냈어요 · 지금 ${score.toLocaleString()}점`;
+  sinceAd += 1;
+  const adNext = sinceAd >= 3 && adReady('interstitial');
+  $('nextStage').dataset.ad = adNext ? '1' : '0';
+  $('nextStage').innerHTML = adNext ? '<span class="ad-badge">AD</span>광고 보고 다음 스테이지' : '다음 스테이지';
+  $('clearHint').textContent = adNext ? '버튼을 누르면 짧은 광고가 나온 뒤 다음 스테이지가 시작돼요.' : '';
+}
+function nextStage() {
+  const go = () => {
+    $('clear').hidden = true;
+    combo = 0;
+    setupStage(stage + 1);
+    state = 'play';
+    document.body.classList.add('playing');
+  };
+  if ($('nextStage').dataset.ad === '1') {
+    sinceAd = 0;
+    showAd('interstitial', { onDone: go });
+  } else go();
 }
 
 function gameOver() {
@@ -187,7 +277,7 @@ function gameOver() {
   saveJSON(KEY, save);
   $('over').hidden = false;
   $('overScore').textContent = score;
-  $('overBest').textContent = newBest ? '새 최고 기록!' : `최고 기록 ${save.best.toLocaleString()}점`;
+  $('overBest').textContent = `${mode === 'mine' ? `스테이지 ${stage} · 남은 보석 ${gemsLeft}개 · ` : ''}${newBest ? '새 최고 기록!' : `최고 기록 ${save.best.toLocaleString()}점`}`;
   updateOverButtons();
 }
 
@@ -207,12 +297,16 @@ function showMenu() {
   document.body.classList.remove('playing');
   $('menu').hidden = false;
   $('over').hidden = true;
-  $('menuBest').textContent = save.best ? `최고 기록 ${save.best.toLocaleString()}점` : '블록을 끌어 줄을 채우면 사라져요';
+  $('clear').hidden = true;
+  $('menuBest').textContent = `지금까지 캐낸 보석 ${save.gems.toLocaleString()}개${save.best ? ` · 최고 ${save.best.toLocaleString()}점` : ''}`;
+  $('startBtn').textContent = save.stage > 1 ? `광산 모드 (스테이지 ${save.stage}부터)` : '광산 모드 시작';
 }
-function start() {
+function start(m = mode) {
+  mode = m;
   $('menu').hidden = true;
   $('over').hidden = true;
-  reset();
+  $('clear').hidden = true;
+  reset(mode === 'mine' ? save.stage || 1 : 1);
   state = 'play';
   document.body.classList.add('playing');
 }
@@ -231,8 +325,8 @@ function revive() {
 function retry() {
   if ($('retry').dataset.ad === '1') {
     sinceAd = 0;
-    showAd('interstitial', { onDone: start });
-  } else start();
+    showAd('interstitial', { onDone: () => start(mode) });
+  } else start(mode);
 }
 
 // ---------- 입력 ----------
@@ -260,7 +354,9 @@ canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', (e) => {
   if (drag && e.pointerId === drag.id) drag = null;
 });
-$('startBtn').addEventListener('click', start);
+$('startBtn').addEventListener('click', () => start('mine'));
+$('endlessBtn').addEventListener('click', () => start('endless'));
+$('nextStage').addEventListener('click', nextStage);
 $('retry').addEventListener('click', retry);
 $('revive').addEventListener('click', revive);
 $('rank').addEventListener('click', openLeaderboard);
@@ -294,6 +390,26 @@ function tile(x, y, s, color, alpha = 1) {
   g.globalAlpha = 1;
 }
 
+function gem(x, y, s) {
+  g.fillStyle = '#3a3f5c';
+  rr(x + 1.5, y + 1.5, s - 3, s - 3, Math.max(3, s * 0.18));
+  g.fill();
+  const cx = x + s / 2;
+  const cy = y + s / 2;
+  const r = s * 0.3;
+  const tw = 0.85 + Math.sin(performance.now() / 300 + x + y) * 0.15;
+  g.fillStyle = `rgba(80, 220, 255, ${tw})`;
+  g.beginPath();
+  g.moveTo(cx, cy - r);
+  g.lineTo(cx + r, cy);
+  g.lineTo(cx, cy + r);
+  g.lineTo(cx - r, cy);
+  g.closePath();
+  g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.7)';
+  g.fillRect(cx - r * 0.35, cy - r * 0.45, r * 0.3, r * 0.3);
+}
+
 function frame() {
   g.fillStyle = '#0f1530';
   g.fillRect(0, 0, W, H);
@@ -308,7 +424,8 @@ function frame() {
   g.fill();
   for (let y = 0; y < N; y += 1)
     for (let x = 0; x < N; x += 1) {
-      if (grid[y][x]) tile(bx + x * cell, by + y * cell, cell, grid[y][x]);
+      if (grid[y][x] === GEM) gem(bx + x * cell, by + y * cell, cell);
+      else if (grid[y][x]) tile(bx + x * cell, by + y * cell, cell, grid[y][x]);
       else {
         g.fillStyle = 'rgba(255,255,255,0.05)';
         rr(bx + x * cell + 1.5, by + y * cell + 1.5, cell - 3, cell - 3, 5);
@@ -356,7 +473,7 @@ function frame() {
     f.t -= 0.06;
     const k = 1 + (1 - f.t) * 0.4;
     const s = cell * k;
-    tile(bx + f.x * cell - (s - cell) / 2, by + f.y * cell - (s - cell) / 2, s, f.c || '#fff', Math.max(0, f.t));
+    tile(bx + f.x * cell - (s - cell) / 2, by + f.y * cell - (s - cell) / 2, s, f.c === GEM ? '#50dcff' : f.c || '#fff', Math.max(0, f.t));
   }
   pops = pops.filter((p) => p.t > 0);
   for (const p of pops) {
