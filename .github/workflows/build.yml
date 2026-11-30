@@ -16,6 +16,12 @@ on:
         required: false
         default: false
         type: boolean
+      only_app:
+        description: "업로드할 앱만 지정 (비우면 둘 다)"
+        required: false
+        default: ""
+        type: choice
+        options: ["", onemin-habit, oneline-spend]
       memo:
         description: "콘솔 버전 메모"
         required: false
@@ -67,7 +73,7 @@ jobs:
             apps/${{ matrix.app }}/${{ matrix.app }}.ait
           if-no-files-found: error
       - name: Deploy to Apps in Toss console
-        if: github.event.inputs.deploy == 'true'
+        if: github.event.inputs.deploy == 'true' && (github.event.inputs.only_app == '' || github.event.inputs.only_app == matrix.app)
         env:
           AIT_API_KEY: ${{ secrets.AIT_API_KEY }}
           MEMO: ${{ github.event.inputs.memo }}
