@@ -1,0 +1,17 @@
+{
+  "name": "block-fill",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && ait build",
+    "deploy": "ait deploy"
+  },
+  "dependencies": {
+    "@apps-in-toss/web-framework": "3.11.0"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}

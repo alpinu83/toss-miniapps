@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>블록 채우기 퍼즐</title>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div class="hud"><div class="score" id="score">0</div></div>
+    <button type="button" class="icon-btn" id="sound">소리 켬</button>
+
+    <section class="overlay" id="menu">
+      <h1>블록 채우기 퍼즐</h1>
+      <p id="menuBest">블록을 끌어 줄을 채우면 사라져요</p>
+      <div class="btns"><button type="button" class="btn primary" id="startBtn">시작하기</button></div>
+      <p class="hint">가로·세로 한 줄을 채우면 사라져요. 여러 줄을 한 번에 지우면 점수가 크게 올라요.</p>
+    </section>
+
+    <section class="overlay" id="over" hidden>
+      <p>이번 기록</p>
+      <div class="big" id="overScore">0</div>
+      <p id="overBest"></p>
+      <div class="btns">
+        <button type="button" class="btn reward" id="revive" hidden><span class="ad-badge">AD</span>광고 보고 작은 블록 받기</button>
+        <button type="button" class="btn primary" id="retry" data-ad="0">다시 하기</button>
+        <button type="button" class="btn ghost" id="rank" hidden>랭킹 보기</button>
+        <button type="button" class="btn ghost" id="home">처음으로</button>
+      </div>
+      <p class="hint" id="retryHint"></p>
+    </section>
+
+    <div id="ad-banner" class="ad-slot" hidden></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
