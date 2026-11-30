@@ -12,6 +12,9 @@ export default defineConfig({
     pullToRefreshEnabled: false,
     overScrollMode: 'never',
   },
-  permissions: [],
+  permissions: [
+    { name: 'camera', access: 'access' },
+    { name: 'photos', access: 'read' },
+  ],
   webBundleDir: 'dist',
 });
