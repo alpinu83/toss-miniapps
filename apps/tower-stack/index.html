@@ -3,26 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>탑 쌓기 챌린지</title>
+    <title>서울 탑 쌓기</title>
   </head>
   <body>
     <canvas id="game"></canvas>
-    <div class="hud"><div class="score" id="score">0</div></div>
+    <div class="hud"><div class="score" id="score">0m</div><div class="best" id="sub"></div></div>
     <button type="button" class="icon-btn" id="sound">소리 켬</button>
 
     <section class="overlay" id="menu">
-      <h1>탑 쌓기 챌린지</h1>
-      <p id="menuBest">블록이 겹치는 순간 탭하세요</p>
-      <div class="btns"><button type="button" class="btn primary" id="startBtn">시작하기</button></div>
-      <p class="hint">정확히 겹치면 "완벽"! 연속 완벽이면 블록이 다시 넓어져요.</p>
+      <h1>서울 탑 쌓기</h1>
+      <p id="menuBest">블록이 겹치는 순간 탭해서 서울 하늘 위로!</p>
+      <p id="badges"></p>
+      <div class="btns">
+        <button type="button" class="btn primary" id="startBtn">자유 쌓기</button>
+        <button type="button" class="btn ghost" id="dailyBtn">오늘의 도전</button>
+        <button type="button" class="btn reward" id="moreTry" hidden><span class="ad-badge">AD</span>광고 보고 오늘의 도전 1번 더</button>
+      </div>
+      <p class="hint" id="dailyInfo"></p>
+      <p class="hint">1층은 3m. N서울타워(237m), 63빌딩, 롯데월드타워(555m)를 넘어 보세요. 황금 블록을 완벽하게 얹으면 폭이 처음처럼 회복돼요.</p>
     </section>
 
     <section class="overlay" id="over" hidden>
-      <p>이번 기록</p>
-      <div class="big" id="overScore">0</div>
+      <p id="overTitle">이번 기록</p>
+      <div class="big" id="overScore">0m</div>
       <p id="overBest"></p>
+      <p id="overNext"></p>
       <div class="btns">
-        <button type="button" class="btn reward" id="revive" hidden><span class="ad-badge">AD</span>광고 보고 이어하기</button>
+        <button type="button" class="btn reward" id="revive" hidden><span class="ad-badge">AD</span>광고 보고 이어서 쌓기</button>
         <button type="button" class="btn primary" id="retry" data-ad="0">다시 하기</button>
         <button type="button" class="btn ghost" id="rank" hidden>랭킹 보기</button>
         <button type="button" class="btn ghost" id="home">처음으로</button>
