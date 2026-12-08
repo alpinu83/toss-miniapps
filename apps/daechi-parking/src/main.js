@@ -211,8 +211,8 @@ function openLotDetailSheet(lot) {
     ? `<div class="detail-cell"><span class="k">구분</span><span class="v">민영 (카카오맵 실시간)</span></div>
        <div class="detail-cell"><span class="k">내 학원 기준 거리</span><span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span></div>`
     : `<div class="detail-cell">
-         <span class="k">${lot.hasRealtime ? (META.isSample ? '시영 실시간 대상 (예시)' : '시영 실시간 잔여') : '총 주차 면수'}</span>
-         <span class="v">${lot.hasRealtime ? `${lot.realtimeAvailable ?? '-'}면 / 총 ${lot.totalSpaces}면` : `총 ${lot.totalSpaces}면 (실시간 미제공)`}</span>
+         <span class="k">${lot.hasRealtime ? (lot.realtimeAvailable !== null ? '시영 실시간 잔여' : '시영 실시간 대상') : '총 주차 면수'}</span>
+         <span class="v">${lot.hasRealtime ? (lot.realtimeAvailable !== null ? `${lot.realtimeAvailable}면 / 총 ${lot.totalSpaces}면` : `총 ${lot.totalSpaces}면 (OA-21709 대상)`) : `총 ${lot.totalSpaces}면 (실시간 미제공)`}</span>
        </div>
        <div class="detail-cell">
          <span class="k">내 학원 기준 거리</span>
@@ -323,7 +323,7 @@ function renderOriginBanner() {
           ${state.myAcademy.configured ? `📍 ${escapeHtml(state.myAcademy.name)}` : `📍 기준 위치: ${escapeHtml(origin.label)}`}
         </div>
         <div class="origin-sub">
-          하원 ${escapeHtml(origin.pickupTime)} 기준 · 주변 단속 CCTV ${activeCctvCount}곳 운영 중 (24시간 ${count24h}곳)
+          하원 ${escapeHtml(origin.pickupTime)} 기준 · 대치동 단속 CCTV ${activeCctvCount}대 운영 시간대 (${count24h > 0 ? `24시간 ${count24h}곳` : '학원가 일부 24시간'})
         </div>
       </div>
       <button type="button" class="btn tonal sm" id="openAcademyBtn">${state.myAcademy.configured ? '변경' : '학원 등록'}</button>
@@ -353,7 +353,7 @@ function renderParkingTab() {
       const capacityBadge = isKakao
         ? `<span class="badge kakao">민영 · 카카오맵 PK6</span>`
         : lot.hasRealtime
-          ? `<span class="badge realtime">${META.isSample ? '시영 실시간(예시)' : '실시간 잔여'} ${lot.realtimeAvailable ?? '-'}면 / 총 ${lot.totalSpaces}면</span>`
+          ? `<span class="badge realtime">${lot.realtimeAvailable !== null ? `실시간 잔여 ${lot.realtimeAvailable}면 / ` : '시영 실시간 대상 · '}총 ${lot.totalSpaces}면</span>`
           : `<span class="badge public">총 ${lot.totalSpaces}면 · 실시간 미제공</span>`;
 
       return `<li class="lot-item">
@@ -456,10 +456,10 @@ function renderParkingTab() {
     <section class="card" aria-label="길가 주차 허용 구역">
       <div class="card-head">
         <h2>길가 주차 허용 구역 · 시간</h2>
-        <span class="badge">확인일 ${escapeHtml(META.checkedDate)}</span>
+        <span class="badge">기준일 ${escapeHtml(META.datasetDates?.data15037648 || META.checkedDate)}</span>
       </div>
       <ul class="list">${roadsideRows}</ul>
-      <p class="disclaimer">출처: 공공데이터포털 주정차 허용 구역(data.go.kr 15037648, 확인일 ${escapeHtml(META.checkedDate)}). 도로 공사·임시 규제가 있을 수 있어 현장 표지판을 우선 확인해 주세요.</p>
+      <p class="disclaimer">출처: 공공데이터포털 강남구 주정차 허용 구역(data.go.kr 15037648, 데이터기준일 ${escapeHtml(META.datasetDates?.data15037648 || META.checkedDate)} · 확인일 ${escapeHtml(META.checkedDate)}). 도로 공사·임시 규제가 있을 수 있어 현장 표지판을 우선 확인해 주세요.</p>
     </section>
 
     ${
@@ -557,8 +557,8 @@ function renderMapTab() {
 
     <section class="card">
       <div class="card-head">
-        <h2>대치동 주요 단속 CCTV 목록</h2>
-        <span class="badge red">24시간 포함</span>
+        <h2>대치동 단속 CCTV 목록 (${CCTVS.length}대)</h2>
+        <span class="badge red">일부 24시간</span>
       </div>
       <ul class="list">${cctvRows}</ul>
     </section>
@@ -577,6 +577,17 @@ function renderMapTab() {
   `;
 }
 
+/**
+ * 단속 경고 화면 렌더링.
+ *
+ * 과태료 금액 공식 출처 확인 (2026-12-08, 법제처 국가법령정보센터 law.go.kr · 대통령령 제36881호, 2026.12.3. 시행):
+ * - 일반 주정차 금지 위반(횡단보도·버스정류장·교차로 모퉁이 등):
+ *   도로교통법 시행령 [별표 6] 제6호(제88조제4항 본문 관련) — 승용자동차등 4만원 (같은 장소 2시간 이상 5만원)
+ * - 소화전(소방시설 주변 5m 이내, 안전표지·적색 노면표시 설치 구간):
+ *   도로교통법 시행령 [별표 6] 제6호의2 가목 — 승용자동차등 8만원 (같은 장소 2시간 이상 9만원, 일반 대비 2배)
+ * - 어린이보호구역(스쿨존, 제88조제4항 단서 적용):
+ *   도로교통법 시행령 [별표 7] 제3호 가목 — 승용자동차등 12만원 (같은 장소 2시간 이상 13만원, 일반 대비 3배)
+ */
 function renderWarningTab() {
   const zoneCards = INSTANT_ZONES.map(
     (z) => `<div class="zone-card">
@@ -601,6 +612,9 @@ function renderWarningTab() {
         <span class="badge red">유예 없음</span>
       </div>
       ${zoneCards}
+      <p class="disclaimer">
+        <strong>과태료 출처:</strong> 도로교통법 시행령 별표 6(제6호 일반 4만원 · 제6호의2 가목 소화전 안전표지 구간 8만원) · 별표 7(제3호 가목 어린이보호구역 12만원). 승용자동차등 기준이며 같은 장소 2시간 이상 위반 시 1만원 가산돼요.
+      </p>
     </section>
 
     <section class="card" aria-label="강남구 고정형 CCTV 일반기준">
@@ -684,6 +698,7 @@ function render() {
       <p>• ${escapeHtml(META.sources.cctv)}</p>
       <p>• ${escapeHtml(META.sources.roadside)}</p>
       <p>• ${escapeHtml(META.sources.privateParking)}</p>
+      ${META.sources.fines ? `<p>• ${escapeHtml(META.sources.fines)}</p>` : ''}
       <p>합법 주차장 이용과 단속 구역 예방을 위한 안내 서비스이며, 모든 설정과 즐겨찾기는 로그인 없이 기기에만 저장돼요.</p>
     </footer>
   `;

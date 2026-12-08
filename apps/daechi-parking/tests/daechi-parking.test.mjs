@@ -21,7 +21,13 @@ import {
   toggleFavoritePublic,
   toggleFavoriteKakao,
 } from '../src/store.js';
-import { normalizePublicParkingRows, isDaechiRealtimeLot } from '../scripts/import-parking-data.mjs';
+import {
+  normalizePublicParkingRows,
+  normalizeCctvRows,
+  normalizeRoadsideRows,
+  parseCsv,
+  isDaechiRealtimeLot,
+} from '../scripts/import-parking-data.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
@@ -49,15 +55,18 @@ test('realtime parking is strictly limited to Hangnyeoul (180) and Yeongdong6 (3
 });
 
 test('short stay fees compute 10/15/30/60 minute estimates accurately', () => {
-  const hangnyeoul = dataset.publicLots.find((l) => l.id === 'pub-hangnyeoul');
+  const hangnyeoul = dataset.publicLots.find((l) => l.name.includes('학여울역'));
+  assert.ok(hangnyeoul, '학여울역 공영주차장 must exist in real publicLots');
+  assert.equal(hangnyeoul.baseMinutes, 5);
+  assert.equal(hangnyeoul.baseFee, 370);
   const fees = estimateShortStayFees(hangnyeoul);
   assert.deepEqual(
     fees.map((f) => [f.minutes, f.fee]),
     [
-      [10, 300],
-      [15, 450],
-      [30, 900],
-      [60, 1800],
+      [10, 740],
+      [15, 1110],
+      [30, 2220],
+      [60, 4440],
     ],
   );
   assert.equal(calculateStayFee({ freeMinutes: 10, baseMinutes: 30, baseFee: 2000, unitMinutes: 10, unitFee: 1000 }, 10), 0);
@@ -89,7 +98,7 @@ test('public parking deduplicates overlapping Kakao PK6 results and prefers publ
   const merged = mergeParkingResults(dataset.publicLots, kakaoMock, dataset.hubs[0]);
   assert.equal(merged.filter((x) => x.kind === 'kakao').length, 1);
   assert.equal(merged.find((x) => x.kind === 'kakao').placeId, '1002');
-  assert.ok(merged.find((x) => x.id === 'pub-hangnyeoul' && x.kind === 'public'));
+  assert.ok(merged.find((x) => x.name.includes('학여울역') && x.kind === 'public'));
 });
 
 test('Kakao PK6 gracefully returns no-key and empty list when KAKAO_JS_KEY is unset', async () => {
@@ -143,17 +152,60 @@ test('store persists myAcademy, pickup time, and public favorites locally', () =
 });
 
 test('CCTV and roadside allowance evaluate pickup times properly', () => {
-  const c24 = dataset.cctvs.find((c) => c.is24h);
-  const cSide = dataset.cctvs.find((c) => !c.is24h && c.roadType === 'side');
+  const c24 = { id: 'c24', is24h: true, roadType: 'arterial' };
+  const cSide = { id: 'cside', is24h: false, roadType: 'side' };
+  const realCctv = dataset.cctvs[0];
+  assert.ok(realCctv, 'real OA-20494 CCTV entry must exist');
   assert.equal(evaluateCctvStatus(c24, '23:30').active, true);
   assert.equal(evaluateCctvStatus(c24, '23:30').severity, 'critical');
   assert.equal(evaluateCctvStatus(cSide, '21:50').active, true);
   assert.equal(evaluateCctvStatus(cSide, '22:30').active, false);
+  assert.equal(evaluateCctvStatus(realCctv, '21:50').active, true);
+  assert.equal(evaluateCctvStatus(realCctv, '22:30').active, false);
 
   const rs = dataset.roadsideZones[0];
   assert.equal(evaluateRoadsideZone(rs, '21:50').allowedNow, false);
   assert.equal(evaluateRoadsideZone(rs, '22:15').allowedNow, true);
   assert.ok(haversineMeters(37.4981, 127.0626, 37.4969, 127.0713) > 500);
+});
+
+test('real public dataset is injected (isSample=false) with valid coords, dates, and statutory fine sources', () => {
+  assert.equal(dataset.meta.isSample, false);
+  assert.match(dataset.meta.checkedDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(dataset.publicLots.length, 14);
+  assert.equal(dataset.cctvs.length, 57);
+  assert.equal(dataset.roadsideZones.length, 9);
+
+  for (const lot of dataset.publicLots) {
+    assert.ok(Number.isFinite(lot.lat) && lot.lat > 37.48 && lot.lat < 37.52, `invalid lot lat: ${lot.name}`);
+    assert.ok(Number.isFinite(lot.lng) && lot.lng > 127.04 && lot.lng < 127.09, `invalid lot lng: ${lot.name}`);
+    assert.ok(lot.totalSpaces > 0, `totalSpaces must be > 0: ${lot.name}`);
+  }
+  for (const cctv of dataset.cctvs) {
+    assert.ok(Number.isFinite(cctv.lat) && Number.isFinite(cctv.lng), `invalid cctv coords: ${cctv.id}`);
+    assert.equal(cctv.sourceCode, 'OA-20494');
+  }
+  for (const rs of dataset.roadsideZones) {
+    assert.equal(rs.sourceCode, 'data.go.kr 15037648');
+    assert.match(rs.checkedDate, /^\d{4}-\d{2}-\d{2}$/);
+  }
+
+  // Statutory fine sources must be recorded for verified fine amounts
+  const hydrant = dataset.instantFineZones.find((z) => z.id === 'hydrant');
+  const school = dataset.instantFineZones.find((z) => z.id === 'schoolzone');
+  assert.match(hydrant.fineSource, /도로교통법 시행령.*별표 6/);
+  assert.match(school.fineSource, /도로교통법 시행령.*별표 7/);
+
+  // Importer CSV & CCTV normalizer checks
+  const csvRows = parseCsv('도로명,시점,종점,평일주정차허용시간,데이터기준일자\n삼성로,"포스코빌딩 동측 대기차로 시점(테헤란로 440)","(대기차로 종점)",22:00~익일06:00,2022-07-11\n');
+  const normalizedRoadside = normalizeRoadsideRows(csvRows, '2026-12-08');
+  assert.equal(normalizedRoadside.length, 1);
+  assert.equal(normalizedRoadside[0].allowWindows[0].start, '22:00');
+  const normalizedCctvs = normalizeCctvRows([
+    { crdn_brnch_nm: '[대치1-101] 대치상가 주변', fix_cctv_addr: '대치동 604', lat: '37.49381', lot: '127.06123' },
+    { crdn_brnch_nm: '[역삼1-101] 역삼역 주변', fix_cctv_addr: '역삼동 1', lat: '37.500', lot: '127.036' },
+  ]);
+  assert.equal(normalizedCctvs.length, 1);
 });
 
 test('import script marks only Hangnyeoul and Yeongdong6 as realtime', () => {
