@@ -316,6 +316,16 @@ function renderMarketTab() {
           </div>
         </div>
 
+        ${
+          dist.perMinuteCount
+            ? `<p class="disclaimer" style="margin-top:8px">
+                1분당 교습비 중앙값 <strong>${formatWon(dist.medianPerMinute)}/분</strong>
+                (하위 25% ${formatWon(dist.p25PerMinute)} ~ 상위 25% ${formatWon(dist.p75PerMinute)}) ·
+                강남서초 조정기준 ${subject === 'english' ? '어학 299원/분' : '보습 단과 280원/분'} (논술 302원/분)
+              </p>`
+            : ''
+        }
+
         <div class="dist-track-wrap">
           ${rank ? `<span class="dist-user-pin" style="left:${Math.max(12, Math.min(88, rank.positionPct))}%">내 상담가 ${formatManwon(rank.amount)}</span>` : ''}
           <div class="dist-track">
@@ -398,7 +408,9 @@ function renderSearchTab() {
     .map((item) => {
       const isAca = item.type === 'academy';
       const gradesText = (item.grades || []).map(gradeLabel).join('·');
-      const perMin = item.monthlyMinutes ? ` · 분당 ${Math.round(item.monthlyFee / item.monthlyMinutes)}원` : '';
+      const perMinVal = item.perMinuteFee || (item.monthlyMinutes ? Math.round(item.monthlyFee / item.monthlyMinutes) : 0);
+      const perMin = perMinVal ? ` · 분당 ${perMinVal}원` : '';
+      const periodTag = item.rawPeriod ? ` · ${item.period}` : '';
       return `<li class="academy-item">
         <div class="academy-top">
           <p class="academy-name">${escapeHtml(item.name)}</p>
@@ -409,7 +421,7 @@ function renderSearchTab() {
           <span class="badge">${subjectLabel(item.subject)}</span>
           <span class="badge">${escapeHtml(gradesText)}</span>
         </div>
-        <p class="academy-meta">${escapeHtml(item.course)}${escapeHtml(perMin)} · ${escapeHtml(item.address)}</p>
+        <p class="academy-meta">${escapeHtml(item.course)}${escapeHtml(perMin)}${escapeHtml(periodTag)} · ${escapeHtml(item.address)}</p>
         <div class="academy-actions">
           <button type="button" class="btn tonal sm" data-save-academy="${escapeHtml(item.id)}">+ 내 학원 저장</button>
           <button type="button" class="btn ghost sm" data-memo-academy="${escapeHtml(item.id)}">상담 메모</button>

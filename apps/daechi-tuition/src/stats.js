@@ -100,6 +100,16 @@ export function computeDistribution(records) {
   const count = fees.length;
   const academyCount = valid.filter((r) => r.type === 'academy').length;
   const gyoseupsoCount = valid.filter((r) => r.type === 'gyoseupso').length;
+  const perMins = valid
+    .map((r) =>
+      Number.isFinite(r.perMinuteFee) && r.perMinuteFee > 0
+        ? Math.round(r.perMinuteFee)
+        : r.monthlyMinutes > 0
+          ? Math.round(r.monthlyFee / r.monthlyMinutes)
+          : 0,
+    )
+    .filter((v) => v > 0)
+    .sort((a, b) => a - b);
 
   if (!count) {
     return {
@@ -112,6 +122,10 @@ export function computeDistribution(records) {
       p75: 0,
       max: 0,
       mean: 0,
+      perMinuteCount: 0,
+      p25PerMinute: 0,
+      medianPerMinute: 0,
+      p75PerMinute: 0,
     };
   }
 
@@ -126,6 +140,10 @@ export function computeDistribution(records) {
     p75: quantile(fees, 0.75),
     max: fees[count - 1],
     mean: Math.round(sum / count),
+    perMinuteCount: perMins.length,
+    p25PerMinute: quantile(perMins, 0.25),
+    medianPerMinute: quantile(perMins, 0.5),
+    p75PerMinute: quantile(perMins, 0.75),
   };
 }
 
