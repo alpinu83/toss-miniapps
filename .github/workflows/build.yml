@@ -3,6 +3,8 @@ name: build-miniapps
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       ad_mode:
@@ -21,7 +23,7 @@ on:
         required: false
         default: ""
         type: choice
-        options: ["", onemin-habit, oneline-spend, tower-stack, block-fill]
+        options: ["", onemin-habit, oneline-spend, tower-stack, block-fill, daechi-tuition, daechi-parking]
       memo:
         description: "콘솔 버전 메모"
         required: false
@@ -43,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [onemin-habit, oneline-spend, tower-stack, block-fill]
+        app: [onemin-habit, oneline-spend, tower-stack, block-fill, daechi-tuition, daechi-parking]
     env:
       AD_MODE: ${{ github.event.inputs.ad_mode || 'test' }}
     defaults:
@@ -56,6 +58,8 @@ jobs:
           node-version: 22
       - name: Install
         run: npm install --no-audit --no-fund
+      - name: Test
+        run: npm test --if-present
       - name: Build (.ait)
         env:
           VITE_AD_MODE: ${{ env.AD_MODE }}
@@ -118,7 +122,7 @@ jobs:
           <body style="font-family:sans-serif;padding:24px">
           <h1>앱인토스 미니앱 미리보기</h1>
           <p>일반 브라우저용 미리보기예요. 광고와 토스 기능은 토스 앱에서만 동작해요.</p>
-          <ul><li><a href="onemin-habit/">1분 습관 체크</a></li><li><a href="oneline-spend/">오늘 지출 한 줄</a></li><li><a href="tower-stack/">탑 쌓기 챌린지 (게임)</a></li><li><a href="block-fill/">블록 채우기 퍼즐 (게임)</a></li></ul>
+          <ul><li><a href="onemin-habit/">1분 습관 체크</a></li><li><a href="oneline-spend/">오늘 지출 한 줄</a></li><li><a href="tower-stack/">탑 쌓기 챌린지 (게임)</a></li><li><a href="block-fill/">블록 채우기 퍼즐 (게임)</a></li><li><a href="daechi-tuition/">대치동 학원비 시세</a></li><li><a href="daechi-parking/">대치동 하원 주차</a></li></ul>
           </body></html>
           EOF
           ls -R
