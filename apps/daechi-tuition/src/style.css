@@ -445,16 +445,49 @@ textarea:focus {
   justify-content: space-between;
   gap: 8px;
 }
+.academy-name-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .academy-name {
   font-weight: 700;
   font-size: 15.5px;
   margin: 0;
+}
+.academy-detail-hint {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.academy-price-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-top: 3px;
 }
 .academy-fee {
   font-weight: 800;
   font-size: 15.5px;
   color: var(--blue-dark);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.academy-scale {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
 .badges {
@@ -480,6 +513,10 @@ textarea:focus {
   background: var(--green-weak);
   color: #027a48;
 }
+.badge.short {
+  background: var(--amber-weak);
+  color: #b45309;
+}
 .academy-meta {
   margin: 5px 0 0;
   font-size: 12.5px;
@@ -487,8 +524,40 @@ textarea:focus {
 }
 .academy-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+.detail-section-title {
+  margin: 14px 0 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--sub);
+}
+.detail-course {
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.detail-course:last-child {
+  border-bottom: 0;
+}
+.detail-course.is-excluded {
+  background: #fffcf5;
+  padding: 10px 10px;
+  border-radius: 12px;
+  border-bottom: 0;
+  margin-bottom: 8px;
+  border: 1px solid #fde68a;
+}
+.detail-course-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.detail-course-name {
+  font-weight: 700;
+  font-size: 14.5px;
 }
 
 .total-banner {

@@ -20,11 +20,15 @@ import {
   typeLabel,
   formatManwon,
   formatWon,
+  formatCourseScale,
+  getPerMinuteFee,
+  getMarketExclusionReason,
   parseFeeInput,
   filterRecords,
   computeDistribution,
   rankConsultFee,
   searchAcademies,
+  getAcademyCourses,
 } from './stats.js';
 import {
   STORAGE_KEY,
@@ -42,6 +46,11 @@ import {
 const view = document.getElementById('view');
 const META = dataset.meta;
 const ITEMS = dataset.items || [];
+const ACADEMY_COURSE_COUNT = new Map();
+for (const it of ITEMS) {
+  const key = `${it.name}|${it.address || ''}`;
+  ACADEMY_COURSE_COUNT.set(key, (ACADEMY_COURSE_COUNT.get(key) || 0) + 1);
+}
 
 let state = createInitialState();
 let tab = 'market'; // 'market' | 'search' | 'my'
@@ -115,6 +124,7 @@ function openSheet(html, onSubmit) {
     });
   }
   syncBackHandler();
+  return wrap;
 }
 
 function openSaveAcademySheet(prefill = {}) {
@@ -247,6 +257,99 @@ function openShortcutGuideSheet() {
      </ol>
      <button type="button" class="btn primary full" data-close-sheet>확인했어요</button>`,
   );
+}
+
+function renderDetailCourseRow(courseItem, excluded) {
+  const gradesText = (courseItem.grades || []).map(gradeLabel).join('·');
+  const scaleText = formatCourseScale(courseItem.monthlyMinutes);
+  const perMinVal = getPerMinuteFee(courseItem);
+  const perMin = perMinVal ? `분당 ${perMinVal}원` : '';
+  const periodTag = courseItem.rawPeriod ? ` · ${courseItem.period}` : '';
+  const reason = excluded ? getMarketExclusionReason(courseItem) : null;
+  const reasonNote =
+    reason === 'short'
+      ? '월 8시간 미만 · 시세 제외'
+      : reason === 'outlier'
+        ? '분당 100원 미만 이상값 · 시세 제외'
+        : '';
+  const metaParts = [perMin, periodTag.replace(/^\s*·\s*/, ''), reasonNote].filter(Boolean).join(' · ');
+
+  return `<li class="detail-course ${excluded ? 'is-excluded' : ''}">
+    <div class="detail-course-head">
+      <span class="detail-course-name">${escapeHtml(courseItem.course)}</span>
+      ${excluded ? '<span class="badge short">단기 강좌</span>' : ''}
+    </div>
+    <div class="academy-price-row">
+      <span class="academy-fee">월 ${formatManwon(courseItem.monthlyFee)}</span>
+      ${scaleText ? `<span class="academy-scale">${escapeHtml(scaleText)}</span>` : ''}
+    </div>
+    <div class="badges">
+      <span class="badge">${subjectLabel(courseItem.subject)}</span>
+      <span class="badge">${escapeHtml(gradesText)}</span>
+    </div>
+    ${metaParts ? `<p class="academy-meta">${escapeHtml(metaParts)}</p>` : ''}
+    <div class="academy-actions">
+      <button type="button" class="btn tonal sm" data-save-academy="${escapeHtml(courseItem.id)}">+ 내 학원 저장</button>
+      <button type="button" class="btn ghost sm" data-memo-academy="${escapeHtml(courseItem.id)}">상담 메모</button>
+    </div>
+  </li>`;
+}
+
+function openAcademyDetailSheet(item) {
+  const { regular, excluded, all } = getAcademyCourses(ITEMS, item);
+  const isAca = item.type === 'academy';
+  const regularHtml = regular.length
+    ? `<h3 class="detail-section-title">정규 강좌 (${regular.length}개 · 시세 반영)</h3>
+       <ul class="list">${regular.map((c) => renderDetailCourseRow(c, false)).join('')}</ul>`
+    : '';
+  const excludedHtml = excluded.length
+    ? `<h3 class="detail-section-title">단기 강좌 · 시세 제외 (${excluded.length}개)</h3>
+       <ul class="list">${excluded.map((c) => renderDetailCourseRow(c, true)).join('')}</ul>`
+    : '';
+
+  const wrap = openSheet(
+    `<h2>${escapeHtml(item.name)}</h2>
+     <div class="badges" style="margin-top:0;margin-bottom:6px">
+       <span class="badge ${isAca ? 'aca' : 'gyo'}">${isAca ? `학원 (${escapeHtml(item.asOf)} 기준)` : `교습소 (${escapeHtml(item.asOf)})`}</span>
+       <span class="badge">신고 강좌 ${all.length}개</span>
+     </div>
+     <p class="academy-meta" style="margin-bottom:8px">${escapeHtml(item.address)}</p>
+     <p class="disclaimer" style="margin-top:0;margin-bottom:12px">학원이 신고한 강좌별 교습비, 월 8시간 미만 단기 강좌는 시세에서 제외돼요.</p>
+     ${regularHtml}
+     ${excludedHtml}
+     <div style="margin-top:14px">
+       <button type="button" class="btn ghost full" data-close-sheet>닫기</button>
+     </div>`,
+  );
+
+  wrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    if (btn.dataset.saveAcademy) {
+      const target = ITEMS.find((x) => x.id === btn.dataset.saveAcademy);
+      if (target) {
+        openSaveAcademySheet({
+          academyId: target.id,
+          name: target.name,
+          type: target.type,
+          subject: target.subject,
+          grade: target.grades?.[0] || 'm2',
+          monthlyFee: target.monthlyFee,
+          sourceFee: target.monthlyFee,
+        });
+      }
+    } else if (btn.dataset.memoAcademy) {
+      const target = ITEMS.find((x) => x.id === btn.dataset.memoAcademy);
+      if (target) {
+        openConsultMemoSheet({
+          academyName: target.name,
+          subject: target.subject,
+          grade: target.grades?.[0] || 'm2',
+          quotedFee: target.monthlyFee,
+        });
+      }
+    }
+  });
 }
 
 function renderMarketTab() {
@@ -398,31 +501,51 @@ function renderMarketTab() {
 }
 
 function renderSearchTab() {
+  const hasQuery = Boolean(searchQuery.trim());
   const results = searchAcademies(ITEMS, searchQuery, {
     subject: searchSubject,
     grade: 'all',
     type: searchType,
+    includeExcluded: hasQuery,
   });
 
   const rows = results
     .map((item) => {
       const isAca = item.type === 'academy';
       const gradesText = (item.grades || []).map(gradeLabel).join('·');
-      const perMinVal = item.perMinuteFee || (item.monthlyMinutes ? Math.round(item.monthlyFee / item.monthlyMinutes) : 0);
+      const scaleText = formatCourseScale(item.monthlyMinutes);
+      const perMinVal = getPerMinuteFee(item);
       const perMin = perMinVal ? ` · 분당 ${perMinVal}원` : '';
       const periodTag = item.rawPeriod ? ` · ${item.period}` : '';
+      const exclusionReason = getMarketExclusionReason(item);
+      const excluded = exclusionReason !== null;
+      const excludeNote =
+        exclusionReason === 'short'
+          ? ' · 월 8시간 미만(시세 제외)'
+          : exclusionReason === 'outlier'
+            ? ' · 분당 100원 미만(시세 제외)'
+            : '';
+      const totalCourses = ACADEMY_COURSE_COUNT.get(`${item.name}|${item.address || ''}`) || 1;
       return `<li class="academy-item">
         <div class="academy-top">
-          <p class="academy-name">${escapeHtml(item.name)}</p>
+          <button type="button" class="academy-name-btn" data-detail-academy="${escapeHtml(item.id)}">
+            <span class="academy-name">${escapeHtml(item.name)}</span>
+            <span class="academy-detail-hint">상세 ›</span>
+          </button>
+        </div>
+        <div class="academy-price-row">
           <span class="academy-fee">월 ${formatManwon(item.monthlyFee)}</span>
+          ${scaleText ? `<span class="academy-scale">${escapeHtml(scaleText)}</span>` : ''}
         </div>
         <div class="badges">
           <span class="badge ${isAca ? 'aca' : 'gyo'}">${isAca ? `학원 (${escapeHtml(item.asOf)} 기준)` : `교습소 (${escapeHtml(item.asOf)})`}</span>
           <span class="badge">${subjectLabel(item.subject)}</span>
           <span class="badge">${escapeHtml(gradesText)}</span>
+          ${excluded ? '<span class="badge short">단기 강좌</span>' : ''}
         </div>
-        <p class="academy-meta">${escapeHtml(item.course)}${escapeHtml(perMin)}${escapeHtml(periodTag)} · ${escapeHtml(item.address)}</p>
+        <p class="academy-meta">${escapeHtml(item.course)}${escapeHtml(perMin)}${escapeHtml(periodTag)}${escapeHtml(excludeNote)} · ${escapeHtml(item.address)}</p>
         <div class="academy-actions">
+          <button type="button" class="btn ghost sm" data-detail-academy="${escapeHtml(item.id)}">학원 상세${totalCourses > 1 ? ` (${totalCourses})` : ''}</button>
           <button type="button" class="btn tonal sm" data-save-academy="${escapeHtml(item.id)}">+ 내 학원 저장</button>
           <button type="button" class="btn ghost sm" data-memo-academy="${escapeHtml(item.id)}">상담 메모</button>
         </div>
@@ -444,7 +567,7 @@ function renderSearchTab() {
         <button class="pill soft ${searchType === 'academy' ? 'on' : ''}" data-s-type="${searchType === 'academy' ? 'all' : 'academy'}">학원만</button>
         <button class="pill soft ${searchType === 'gyoseupso' ? 'on' : ''}" data-s-type="${searchType === 'gyoseupso' ? 'all' : 'gyoseupso'}">교습소만</button>
       </div>
-      <p class="disclaimer">${escapeHtml(META.dateNotice)} · 교재비·차량비 미포함</p>
+      <p class="disclaimer">학원이 신고한 강좌별 교습비, 월 8시간 미만 단기 강좌는 시세에서 제외 · 단기 강좌는 학원 상세 또는 검색 시 확인할 수 있어요.</p>
     </section>
 
     <section class="card">
@@ -670,6 +793,10 @@ view.addEventListener('click', (e) => {
   if (btn.dataset.sType) {
     searchType = btn.dataset.sType;
     return render();
+  }
+  if (btn.dataset.detailAcademy) {
+    const item = ITEMS.find((x) => x.id === btn.dataset.detailAcademy);
+    if (item) return openAcademyDetailSheet(item);
   }
   if (btn.dataset.saveAcademy) {
     const item = ITEMS.find((x) => x.id === btn.dataset.saveAcademy);

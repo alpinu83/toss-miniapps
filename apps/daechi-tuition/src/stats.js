@@ -1,5 +1,13 @@
 // 대치동 학원비 시세 통계·순위·검색 순수 계산 모듈
 
+// 시세 분포·최저·중앙값·순위 계산 제외 기준 (단일 상수 정의)
+export const MARKET_FILTER_RULES = Object.freeze({
+  MIN_MONTHLY_MINUTES: 480, // 월 8시간(480분) 미만 단기 강좌 제외
+  MIN_PER_MINUTE_FEE: 100, // 분당 100원 미만 원자료 이상값 제외
+  AVG_SESSION_MINUTES: 150, // 주간 횟수 환산 기준 (1회 약 2.5시간)
+  WEEKS_PER_MONTH: 4.2, // 월 평균 주수 (교육청 신고 시간 4.2주 기준)
+});
+
 export const SUBJECTS = [
   { id: 'math', label: '수학' },
   { id: 'english', label: '영어' },
@@ -42,6 +50,68 @@ export function formatWon(won) {
   const n = Number(won);
   if (!Number.isFinite(n) || n < 0) return '-';
   return `${Math.round(n).toLocaleString('ko-KR')}원`;
+}
+
+/**
+ * 강좌 월 교습시간(분)을 "월 n시간(주 약 n회)" 형태로 포맷한다.
+ */
+export function formatCourseScale(monthlyMinutes) {
+  const mins = Number(monthlyMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return '';
+  const hours = Math.round((mins / 60) * 10) / 10;
+  const hoursText = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
+  const perWeeklySession = MARKET_FILTER_RULES.AVG_SESSION_MINUTES * MARKET_FILTER_RULES.WEEKS_PER_MONTH;
+  const weeklyCount = Math.min(7, Math.max(1, Math.round(mins / perWeeklySession)));
+  return `월 ${hoursText}시간(주 약 ${weeklyCount}회)`;
+}
+
+export function getPerMinuteFee(item) {
+  if (!item) return 0;
+  if (Number.isFinite(item.perMinuteFee) && item.perMinuteFee > 0) {
+    return Math.round(item.perMinuteFee);
+  }
+  if (
+    Number.isFinite(item.monthlyFee) &&
+    item.monthlyFee > 0 &&
+    Number.isFinite(item.monthlyMinutes) &&
+    item.monthlyMinutes > 0
+  ) {
+    return Math.round(item.monthlyFee / item.monthlyMinutes);
+  }
+  return 0;
+}
+
+/**
+ * 시세 통계 제외 사유를 반환한다.
+ * - 'invalid': 교습비 없음/0 이하
+ * - 'short': 월 480분(8시간) 미만 단기 강좌
+ * - 'outlier': 분당 100원 미만 원자료 이상값
+ * - null: 시세 통계 반영 대상
+ */
+export function getMarketExclusionReason(item) {
+  if (!item || !Number.isFinite(item.monthlyFee) || item.monthlyFee <= 0) {
+    return 'invalid';
+  }
+  const hasMinutes = Number.isFinite(item.monthlyMinutes);
+  if (hasMinutes && item.monthlyMinutes < MARKET_FILTER_RULES.MIN_MONTHLY_MINUTES) {
+    return 'short';
+  }
+  const hasPerMin = Number.isFinite(item.perMinuteFee) && item.perMinuteFee > 0;
+  if (hasPerMin || (hasMinutes && item.monthlyMinutes > 0)) {
+    const perMin = hasPerMin ? item.perMinuteFee : item.monthlyFee / item.monthlyMinutes;
+    if (perMin < MARKET_FILTER_RULES.MIN_PER_MINUTE_FEE) {
+      return 'outlier';
+    }
+  }
+  return null;
+}
+
+export function isMarketEligible(item) {
+  return getMarketExclusionReason(item) === null;
+}
+
+export function filterMarketRecords(records) {
+  return (records || []).filter(isMarketEligible);
 }
 
 /**
@@ -95,25 +165,32 @@ export function quantile(sorted, q) {
 }
 
 export function computeDistribution(records) {
-  const valid = (records || []).filter((r) => Number.isFinite(r.monthlyFee) && r.monthlyFee > 0);
+  const withFee = (records || []).filter((r) => Number.isFinite(r?.monthlyFee) && r.monthlyFee > 0);
+  let excludedShortCount = 0;
+  let excludedOutlierCount = 0;
+  const valid = [];
+  for (const r of withFee) {
+    const reason = getMarketExclusionReason(r);
+    if (reason === 'short') excludedShortCount += 1;
+    else if (reason === 'outlier') excludedOutlierCount += 1;
+    else if (reason === null) valid.push(r);
+  }
+  const excludedCount = excludedShortCount + excludedOutlierCount;
   const fees = valid.map((r) => r.monthlyFee).sort((a, b) => a - b);
   const count = fees.length;
   const academyCount = valid.filter((r) => r.type === 'academy').length;
   const gyoseupsoCount = valid.filter((r) => r.type === 'gyoseupso').length;
   const perMins = valid
-    .map((r) =>
-      Number.isFinite(r.perMinuteFee) && r.perMinuteFee > 0
-        ? Math.round(r.perMinuteFee)
-        : r.monthlyMinutes > 0
-          ? Math.round(r.monthlyFee / r.monthlyMinutes)
-          : 0,
-    )
+    .map((r) => getPerMinuteFee(r))
     .filter((v) => v > 0)
     .sort((a, b) => a - b);
 
   if (!count) {
     return {
       count: 0,
+      excludedCount,
+      excludedShortCount,
+      excludedOutlierCount,
       academyCount: 0,
       gyoseupsoCount: 0,
       min: 0,
@@ -132,6 +209,9 @@ export function computeDistribution(records) {
   const sum = fees.reduce((acc, v) => acc + v, 0);
   return {
     count,
+    excludedCount,
+    excludedShortCount,
+    excludedOutlierCount,
     academyCount,
     gyoseupsoCount,
     min: fees[0],
@@ -153,13 +233,11 @@ export function computeDistribution(records) {
  */
 export function rankConsultFee(records, amount) {
   const fee = Number(amount);
-  const dist = computeDistribution(records);
+  const eligible = filterMarketRecords(records);
+  const dist = computeDistribution(eligible);
   if (!dist.count || !Number.isFinite(fee) || fee <= 0) return null;
 
-  const fees = records
-    .map((r) => r.monthlyFee)
-    .filter((v) => Number.isFinite(v) && v > 0)
-    .sort((a, b) => a - b);
+  const fees = eligible.map((r) => r.monthlyFee).sort((a, b) => a - b);
 
   let lowerCount = 0;
   let equalCount = 0;
@@ -213,14 +291,42 @@ export function rankConsultFee(records, amount) {
   };
 }
 
-export function searchAcademies(items, query, { subject = 'all', grade = 'all', type = 'all' } = {}) {
+export function searchAcademies(
+  items,
+  query,
+  { subject = 'all', grade = 'all', type = 'all', includeExcluded = true } = {},
+) {
   const base = filterRecords(items, { subject, grade, type });
+  const scoped = includeExcluded ? base : base.filter(isMarketEligible);
   const q = String(query ?? '').trim().toLowerCase();
-  if (!q) return base.slice().sort((a, b) => a.monthlyFee - b.monthlyFee);
-  return base
-    .filter((item) => {
-      const hay = `${item.name} ${item.course || ''} ${item.address || ''}`.toLowerCase();
-      return hay.includes(q);
-    })
+  const matched = !q
+    ? scoped.slice()
+    : scoped.filter((item) => {
+        const hay = `${item.name} ${item.course || ''} ${item.address || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+  return matched.sort((a, b) => {
+    const aEx = isMarketEligible(a) ? 0 : 1;
+    const bEx = isMarketEligible(b) ? 0 : 1;
+    if (aEx !== bEx) return aEx - bEx;
+    return a.monthlyFee - b.monthlyFee;
+  });
+}
+
+/**
+ * 특정 학원·교습소의 전체 신고 강좌를 정규(시세 반영) / 제외(단기·이상값)로 나누어 반환한다.
+ */
+export function getAcademyCourses(items, academy) {
+  if (!academy) return { regular: [], excluded: [], all: [] };
+  const all = (items || [])
+    .filter(
+      (x) =>
+        x &&
+        x.name === academy.name &&
+        (!academy.address || !x.address || x.address === academy.address),
+    )
     .sort((a, b) => a.monthlyFee - b.monthlyFee);
+  const regular = all.filter(isMarketEligible);
+  const excluded = all.filter((x) => !isMarketEligible(x));
+  return { regular, excluded, all };
 }

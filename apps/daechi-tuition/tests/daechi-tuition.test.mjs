@@ -5,11 +5,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  MARKET_FILTER_RULES,
+  formatCourseScale,
+  getMarketExclusionReason,
+  isMarketEligible,
   parseFeeInput,
   filterRecords,
   computeDistribution,
   rankConsultFee,
   searchAcademies,
+  getAcademyCourses,
 } from '../src/stats.js';
 import {
   createInitialState,
@@ -73,6 +78,78 @@ test('rankConsultFee returns 1..100 ranking and band', () => {
   const high = rankConsultFee(mathRecords, dist.max + 100000);
   assert.ok(high.rankOutOf100 >= 96 && high.rankOutOf100 <= 100);
   assert.equal(high.band, 'upper');
+});
+
+test('market exclusion rules filter short courses (<480m) and low per-minute outliers (<100 won/m)', () => {
+  assert.equal(MARKET_FILTER_RULES.MIN_MONTHLY_MINUTES, 480);
+  assert.equal(MARKET_FILTER_RULES.MIN_PER_MINUTE_FEE, 100);
+
+  // 480분 미만 단기 강좌 제외
+  assert.equal(getMarketExclusionReason({ monthlyFee: 50000, monthlyMinutes: 189, perMinuteFee: 265 }), 'short');
+  assert.equal(getMarketExclusionReason({ monthlyFee: 120000, monthlyMinutes: 479, perMinuteFee: 251 }), 'short');
+  assert.equal(isMarketEligible({ monthlyFee: 130000, monthlyMinutes: 480, perMinuteFee: 271 }), true);
+
+  // 분당 100원 미만 이상값 제외 (예: CMS 6만원/1050분 = 57원/분)
+  assert.equal(getMarketExclusionReason({ monthlyFee: 60000, monthlyMinutes: 1050, perMinuteFee: 57 }), 'outlier');
+  assert.equal(getMarketExclusionReason({ monthlyFee: 60000, monthlyMinutes: 1050 }), 'outlier');
+  assert.equal(getMarketExclusionReason({ monthlyFee: 99000, monthlyMinutes: 1000, perMinuteFee: 99 }), 'outlier');
+  assert.equal(isMarketEligible({ monthlyFee: 100000, monthlyMinutes: 1000, perMinuteFee: 100 }), true);
+
+  // 실데이터(1148건) 전체 분포: 1088건, 단기 31건 + 이상값 29건 제외, 최저 120,000원, 중앙값 430,000원
+  const allDist = computeDistribution(dataset.items);
+  assert.equal(allDist.count, 1088);
+  assert.equal(allDist.excludedShortCount, 31);
+  assert.equal(allDist.excludedOutlierCount, 29);
+  assert.equal(allDist.excludedCount, 60);
+  assert.equal(allDist.min, 120000);
+  assert.equal(allDist.median, 430000);
+
+  // 수학·영어 각 과목 최저 금액도 12만원 이상
+  const mathDist = computeDistribution(filterRecords(dataset.items, { subject: 'math' }));
+  const engDist = computeDistribution(filterRecords(dataset.items, { subject: 'english' }));
+  assert.equal(mathDist.min, 120000);
+  assert.equal(engDist.min, 120000);
+
+  // 순위 계산도 동일 제외 표본 기준
+  const mathRecords = filterRecords(dataset.items, { subject: 'math' });
+  const rank = rankConsultFee(mathRecords, mathDist.min);
+  assert.equal(rank.total, mathDist.count);
+  assert.ok(rank.rankOutOf100 >= 1 && rank.rankOutOf100 <= 5);
+});
+
+test('formatCourseScale formats monthly hours and estimated weekly sessions', () => {
+  assert.equal(formatCourseScale(189), '월 3.2시간(주 약 1회)');
+  assert.equal(formatCourseScale(480), '월 8시간(주 약 1회)');
+  assert.equal(formatCourseScale(960), '월 16시간(주 약 2회)');
+  assert.equal(formatCourseScale(1512), '월 25.2시간(주 약 2회)');
+  assert.equal(formatCourseScale(2160), '월 36시간(주 약 3회)');
+  assert.equal(formatCourseScale(6048), '월 100.8시간(주 약 7회)');
+  assert.equal(formatCourseScale(0), '');
+});
+
+test('searchAcademies does not hide excluded courses on search and getAcademyCourses splits regular vs excluded', () => {
+  // 검색 시 제외 강좌를 숨기지 않음
+  const shortSearch = searchAcademies(dataset.items, '중등수학7');
+  assert.ok(shortSearch.some((x) => x.name === '규연수학전문학원' && x.monthlyFee === 50000));
+
+  const outlierSearch = searchAcademies(dataset.items, '중등수학단과D');
+  assert.ok(outlierSearch.some((x) => x.name.includes('CMS') && x.monthlyFee === 60000));
+
+  const onlyExcludedSearch = searchAcademies(dataset.items, '슈퍼브레인');
+  assert.ok(onlyExcludedSearch.length > 0);
+
+  // 기본 목록(includeExcluded: false)에서는 12만원 미만 비현실적 금액 제외
+  const browseList = searchAcademies(dataset.items, '', { includeExcluded: false });
+  assert.equal(browseList.length, 1088);
+  assert.ok(browseList.every((x) => x.monthlyFee >= 120000));
+
+  // 학원 상세 강좌 분리
+  const gyuyeon = dataset.items.find((x) => x.name === '규연수학전문학원');
+  const detail = getAcademyCourses(dataset.items, gyuyeon);
+  assert.ok(detail.regular.length > 0);
+  assert.ok(detail.excluded.length > 0);
+  assert.equal(detail.regular.length + detail.excluded.length, detail.all.length);
+  assert.ok(detail.excluded.some((x) => x.course === '중등수학7'));
 });
 
 test('searchAcademies filters by name, subject, and type', () => {
@@ -211,6 +288,7 @@ test('policy checks: real 2026 dataset, per-minute fees, disclaimer, and no cros
   assert.match(dataset.meta.sourceCredit, /OA-20528/);
   assert.match(dataset.meta.dateNotice, /학원 2026\.1\.1 기준/);
   assert.match(dataset.meta.dateNotice, /교습소 2026\.1\.1 기준/);
+  assert.match(dataset.meta.disclaimer, /학원이 신고한 강좌별 교습비, 월 8시간 미만 단기 강좌는 시세에서 제외/);
   assert.match(dataset.meta.disclaimer, /교재비/);
   assert.match(dataset.meta.disclaimer, /차량비/);
 
