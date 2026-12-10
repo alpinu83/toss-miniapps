@@ -18,12 +18,14 @@ import {
   mergeParkingResults,
   evaluateCctvStatus,
   evaluateRoadsideZone,
+  normalizePickupTimeInput,
 } from './parking-logic.js';
 import {
   hasKakaoSource,
   searchPrivateParkingKakao,
   searchLocationsKakao,
   describeKakaoStatus,
+  extractSeoulDistrict,
 } from './kakao-places.js';
 import { createSearchInputController, bindSearchInputEvents } from './search-input.js';
 import {
@@ -216,11 +218,25 @@ function openAcademySheet(prefill = {}) {
       `<button type="button" class="pill soft" data-jump-lat="${h.lat}" data-jump-lng="${h.lng}">${escapeHtml(h.shortLabel)}</button>`,
   ).join('');
 
-  const quickTimeButtonsHtml = ['19:00', '20:00', '21:50', '22:00']
+  const quickTimeButtonsHtml = ['18:00', '19:00', '20:00', '21:50', '22:00', '23:00']
     .map(
       (t) =>
         `<button type="button" class="pill soft${state.myAcademy.pickupTime === t ? ' on' : ''}" data-quick-time="${t}">${t}</button>`,
     )
+    .join('');
+
+  const [initHour, initMin] = String(state.myAcademy.pickupTime || '21:50').split(':');
+  const hourOptionsHtml = Array.from({ length: 24 }, (_, h) => {
+    const val = String(h).padStart(2, '0');
+    return `<option value="${val}"${val === initHour ? ' selected' : ''}>${val}시</option>`;
+  }).join('');
+  const minValues = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0'));
+  if (initMin && !minValues.includes(initMin)) {
+    minValues.push(initMin);
+    minValues.sort();
+  }
+  const minOptionsHtml = minValues
+    .map((val) => `<option value="${val}"${val === initMin ? ' selected' : ''}>${val}분</option>`)
     .join('');
 
   const wrap = openSheet(
@@ -258,15 +274,20 @@ function openAcademySheet(prefill = {}) {
 
        <div id="academyPickerMap" class="picker-map-host"></div>
 
-       <form id="academyForm">
+       <form id="academyForm" novalidate>
          <label class="field">
            <span>학원 이름 (직접 입력 · 선택)</span>
            <input name="name" maxlength="30" value="${escapeHtml(state.myAcademy.name)}" placeholder="예) 대치 ○○수학학원 (비워도 저장돼요)" />
          </label>
-         <label class="field">
-           <span>하원 예정 시간</span>
-           <input type="time" name="pickupTime" value="${escapeHtml(state.myAcademy.pickupTime)}" required />
-         </label>
+         <div class="field">
+           <span>하원 예정 시간 (24시간제 직접 입력 또는 선택)</span>
+           <div class="time-picker-row">
+             <input type="text" id="pickupTimeInput" name="pickupTime" inputmode="numeric" maxlength="8" value="${escapeHtml(state.myAcademy.pickupTime)}" placeholder="예: 21:50, 23:30" aria-label="하원 예정 시간 24시간제 입력" autocomplete="off" required />
+             <select id="pickupHourSelect" aria-label="하원 시 선택">${hourOptionsHtml}</select>
+             <select id="pickupMinSelect" aria-label="하원 분 선택">${minOptionsHtml}</select>
+           </div>
+           <p id="pickupTimeError" class="field-error" hidden></p>
+         </div>
          <div class="seg-row" id="quickTimeRow" style="margin:0 0 10px">
            ${quickTimeButtonsHtml}
          </div>
@@ -285,12 +306,24 @@ function openAcademySheet(prefill = {}) {
      </div>`,
     (form) => {
       const fd = new FormData(form);
+      const rawTime = String(fd.get('pickupTime') || '');
+      const normalizedTime = normalizePickupTimeInput(rawTime);
+      const timeErrEl = form.querySelector('#pickupTimeError');
+      if (!normalizedTime) {
+        if (timeErrEl) {
+          timeErrEl.textContent = '하원 시간은 00:00~23:59 형식으로 입력해 주세요 (예: 21:50, 23:30).';
+          timeErrEl.hidden = false;
+        }
+        form.querySelector('#pickupTimeInput')?.focus();
+        return false;
+      }
+      if (timeErrEl) timeErrEl.hidden = true;
       // 카카오 검색 결과 원본은 절대 전달·저장하지 않고, 사용자가 고른 좌표(소수 5자리)와 직접 적은 이름만 저장한다.
       state = setMyAcademy(state, {
         name: String(fd.get('name') || ''),
         lat: pickedCoord.lat,
         lng: pickedCoord.lng,
-        pickupTime: String(fd.get('pickupTime') || '21:50'),
+        pickupTime: normalizedTime,
       });
       persist();
       mapPickMode = false;
@@ -309,12 +342,43 @@ function openAcademySheet(prefill = {}) {
   const searchResultsEl = wrap.querySelector('#locationSearchResults');
   const pickerMapHost = wrap.querySelector('#academyPickerMap');
   const academyFormEl = wrap.querySelector('#academyForm');
-  const pickupTimeInputEl = wrap.querySelector('input[name="pickupTime"]');
+  const pickupTimeInputEl = wrap.querySelector('#pickupTimeInput');
+  const pickupHourSelectEl = wrap.querySelector('#pickupHourSelect');
+  const pickupMinSelectEl = wrap.querySelector('#pickupMinSelect');
+  const pickupTimeErrorEl = wrap.querySelector('#pickupTimeError');
 
   function syncQuickTimeHighlight(val) {
     wrap.querySelectorAll('[data-quick-time]').forEach((btn) => {
       btn.classList.toggle('on', btn.dataset.quickTime === val);
     });
+  }
+
+  function syncSelectsFromTime(hhmm) {
+    const normalized = normalizePickupTimeInput(hhmm);
+    if (!normalized) return;
+    const [h, m] = normalized.split(':');
+    if (pickupHourSelectEl) pickupHourSelectEl.value = h;
+    if (pickupMinSelectEl) {
+      if (!Array.from(pickupMinSelectEl.options).some((opt) => opt.value === m)) {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = `${m}분`;
+        pickupMinSelectEl.appendChild(opt);
+      }
+      pickupMinSelectEl.value = m;
+    }
+  }
+
+  function applyPickupTimeValue(nextVal, { formatInput = false } = {}) {
+    const normalized = normalizePickupTimeInput(nextVal);
+    if (normalized) {
+      if (formatInput && pickupTimeInputEl) pickupTimeInputEl.value = normalized;
+      if (pickupTimeErrorEl) pickupTimeErrorEl.hidden = true;
+      syncSelectsFromTime(normalized);
+      syncQuickTimeHighlight(normalized);
+    } else {
+      syncQuickTimeHighlight('');
+    }
   }
 
   function updatePickedCoord(nextLat, nextLng, noticeText = '') {
@@ -365,14 +429,25 @@ function openAcademySheet(prefill = {}) {
     }
     searchResultsEl.hidden = false;
     searchResultsEl.innerHTML = locationResults
-      .map(
-        (item, idx) => `<li>
+      .map((item, idx) => {
+        const district = extractSeoulDistrict(item);
+        const dist =
+          Number.isFinite(item.lat) && Number.isFinite(item.lng)
+            ? haversineMeters(pickedCoord.lat, pickedCoord.lng, item.lat, item.lng)
+            : null;
+        return `<li>
           <button type="button" class="picker-result-item" data-pick-result-idx="${idx}">
-            <span class="picker-result-name">${escapeHtml(item.name)}</span>
+            <div class="picker-result-top">
+              <span class="picker-result-name">${escapeHtml(item.name)}</span>
+              <span class="picker-result-meta">
+                ${district ? `<span class="badge public">${escapeHtml(district)}</span>` : ''}
+                ${dist !== null ? `<span class="picker-result-dist">${formatDistance(dist)}</span>` : ''}
+              </span>
+            </div>
             <span class="picker-result-addr">${escapeHtml(item.roadAddress || item.address || '강남구 대치동 일대')}</span>
           </button>
-        </li>`,
-      )
+        </li>`;
+      })
       .join('');
   }
 
@@ -454,9 +529,19 @@ function openAcademySheet(prefill = {}) {
   }
 
   if (pickupTimeInputEl) {
-    pickupTimeInputEl.addEventListener('input', () => syncQuickTimeHighlight(pickupTimeInputEl.value));
-    pickupTimeInputEl.addEventListener('change', () => syncQuickTimeHighlight(pickupTimeInputEl.value));
+    pickupTimeInputEl.addEventListener('input', () => applyPickupTimeValue(pickupTimeInputEl.value));
+    pickupTimeInputEl.addEventListener('change', () => applyPickupTimeValue(pickupTimeInputEl.value, { formatInput: true }));
+    pickupTimeInputEl.addEventListener('blur', () => applyPickupTimeValue(pickupTimeInputEl.value, { formatInput: true }));
   }
+
+  const handleTimeSelectChange = () => {
+    if (!pickupHourSelectEl || !pickupMinSelectEl) return;
+    const nextVal = `${pickupHourSelectEl.value}:${pickupMinSelectEl.value}`;
+    if (pickupTimeInputEl) pickupTimeInputEl.value = nextVal;
+    applyPickupTimeValue(nextVal, { formatInput: true });
+  };
+  if (pickupHourSelectEl) pickupHourSelectEl.addEventListener('change', handleTimeSelectChange);
+  if (pickupMinSelectEl) pickupMinSelectEl.addEventListener('change', handleTimeSelectChange);
 
   wrap.addEventListener('click', (e) => {
     const saveBtn = e.target.closest('#saveAcademyBtn');
@@ -522,7 +607,7 @@ function openAcademySheet(prefill = {}) {
     if (qbtn) {
       if (pickupTimeInputEl) {
         pickupTimeInputEl.value = qbtn.dataset.quickTime;
-        syncQuickTimeHighlight(qbtn.dataset.quickTime);
+        applyPickupTimeValue(qbtn.dataset.quickTime, { formatInput: true });
       }
     }
   });
@@ -546,28 +631,33 @@ function openLotDetailSheet(lot) {
     : '';
 
   const availabilityBlock = isKakao
-    ? `<div class="detail-cell"><span class="k">구분</span><span class="v">민영 (카카오맵 실시간)</span></div>
-       <div class="detail-cell"><span class="k">내 위치 기준 거리</span><span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span></div>`
+    ? `<div class="detail-cell"><span class="k">구분</span><span class="v">민영 주차장</span></div>
+       <div class="detail-cell"><span class="k">기준 위치 거리</span><span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span></div>`
     : `<div class="detail-cell">
-         <span class="k">${lot.hasRealtime ? (lot.realtimeAvailable !== null ? '시영 실시간 잔여' : '시영 실시간 대상') : '총 주차 면수'}</span>
-         <span class="v">${lot.hasRealtime ? (lot.realtimeAvailable !== null ? `${lot.realtimeAvailable}면 / 총 ${lot.totalSpaces}면` : `총 ${lot.totalSpaces}면 (OA-21709 대상)`) : `총 ${lot.totalSpaces}면 (실시간 미제공)`}</span>
+         <span class="k">${lot.realtimeAvailable !== null ? '시영 실시간 잔여' : '총 주차 면수'}</span>
+         <span class="v">${lot.realtimeAvailable !== null ? `${lot.realtimeAvailable}면 / 총 ${lot.totalSpaces}면` : `총 ${lot.totalSpaces}면`}</span>
        </div>
        <div class="detail-cell">
-         <span class="k">내 위치 기준 거리</span>
+         <span class="k">기준 위치 거리</span>
          <span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span>
        </div>`;
 
+  const publicNoteText =
+    lot.hasRealtime && lot.realtimeAvailable === null
+      ? `서울시 시영 공영주차장(OA-21709 수록 · 현재 앱에서는 총 ${lot.totalSpaces}면과 요금 기준만 안내해요).`
+      : lot.note || '';
+
   const wrap = openSheet(
-    `<h2>${escapeHtml(lot.name)}</h2>
+    `<div class="sheet-title-row">
+       <h2>${escapeHtml(lot.name)}</h2>
+       <button type="button" class="sheet-close-btn" data-close-sheet aria-label="닫기">✕</button>
+     </div>
      <div class="badges" style="margin-bottom:8px">
        ${
          isKakao
-           ? '<span class="badge kakao">민영 · 카카오맵 PK6</span>'
-           : lot.hasRealtime
-             ? '<span class="badge realtime">시영 실시간 (OA-21709)</span>'
-             : '<span class="badge public">공영주차장</span>'
+           ? '<span class="badge kakao">민영 · 카카오맵</span>'
+           : `<span class="badge public">${lot.hasRealtime ? '시영 공영' : '공영주차장'}</span><span class="badge">${escapeHtml(lot.category)}</span>`
        }
-       <span class="badge">${escapeHtml(lot.category)}</span>
      </div>
      <p class="lot-addr" style="margin:0 0 8px">${escapeHtml(lot.address)}</p>
 
@@ -578,18 +668,17 @@ function openLotDetailSheet(lot) {
          ? `
        <h3 style="margin:12px 0 6px;font-size:14.5px">짧은 주차 예상 요금 (하원 대기 기준)</h3>
        <div class="short-fees">${feeCells}</div>
-       <p class="disclaimer">
-         <strong>요금 기준:</strong> ${escapeHtml(lot.feeSummary)} · <strong>운영시간:</strong> ${escapeHtml(lot.operatingHours)}<br/>
-         <strong>출처:</strong> ${escapeHtml(lot.sourceCode)} (확인일 ${escapeHtml(lot.checkedDate)})<br/>
-         ${escapeHtml(lot.note || '')}${lot.hasRealtime && META.isSample ? ' (현재 잔여 대수는 실시간 API 연동 전 예시 수치예요.)' : ''} 현장 요금표와 할인 조건에 따라 달라질 수 있어요.
-       </p>
+       <div class="disclaimer detail-note-box">
+         <p class="detail-note-body"><strong>요금 기준:</strong> ${escapeHtml(lot.feeSummary)} · <strong>운영시간:</strong> ${escapeHtml(lot.operatingHours)}</p>
+         <p class="detail-note-body"><strong>출처:</strong> ${escapeHtml(lot.sourceCode)} (확인일 ${escapeHtml(lot.checkedDate)})</p>
+         <p class="detail-note-body">${escapeHtml(publicNoteText)} 현장 요금표와 할인 조건에 따라 달라질 수 있어요.</p>
+       </div>
      `
          : `
-       <p class="disclaimer">
-         <strong>장소 검색: 카카오맵 오픈 API</strong><br/>
-         민영 주차장의 상세 요금·운영시간은 카카오맵 상세 페이지에서 확인해 주세요.
-         카카오 정책상 이름·주소·좌표는 기기에 저장하지 않으며, 즐겨찾기 시 장소 ID와 링크만 보관해요.
-       </p>
+       <div class="disclaimer detail-note-box">
+         <p class="detail-note-title"><strong>장소 검색: 카카오맵 오픈 API</strong></p>
+         <p class="detail-note-body">민영 주차장의 상세 요금·운영시간은 카카오맵 상세 페이지에서 확인해 주세요. 카카오 정책상 이름·주소·좌표는 기기에 저장하지 않으며, 즐겨찾기 시 장소 ID와 링크만 보관해요.</p>
+       </div>
      `
      }
 
@@ -606,7 +695,12 @@ function openLotDetailSheet(lot) {
            ? `<a class="btn primary" href="${escapeHtml(lot.placeUrl)}" target="_blank" rel="noopener noreferrer">카카오맵에서 보기</a>`
            : `<button type="button" class="btn primary" data-close-sheet>확인 (${escapeHtml(origin.pickupTime)} 기준)</button>`
        }
-     </div>`,
+     </div>
+     ${
+       isKakao
+         ? '<button type="button" class="btn ghost full" data-close-sheet style="margin-top:8px">닫기</button>'
+         : ''
+     }`,
   );
 
   const favBtn = wrap.querySelector('#sheetFavBtn');
@@ -656,7 +750,7 @@ function renderOriginBanner() {
   const count24h = CCTVS.filter((c) => c.is24h).length;
   return `
     <div class="origin-bar">
-      <div>
+      <div class="origin-info">
         <div class="origin-title">
           ${state.myAcademy.configured ? `📍 ${escapeHtml(origin.label)}` : `📍 기준 위치: ${escapeHtml(origin.label)}`}
         </div>
@@ -664,7 +758,9 @@ function renderOriginBanner() {
           하원 ${escapeHtml(origin.pickupTime)} 기준 · 대치동 단속 CCTV ${activeCctvCount}대 운영 시간대 (${count24h > 0 ? `24시간 ${count24h}곳` : '학원가 일부 24시간'})
         </div>
       </div>
-      <button type="button" class="btn tonal sm" id="openAcademyBtn">${state.myAcademy.configured ? '위치 변경' : '위치 정하기'}</button>
+      <div class="origin-actions">
+        <button type="button" class="btn tonal sm" id="openAcademyBtn">${state.myAcademy.configured ? '위치 변경' : '위치 정하기'}</button>
+      </div>
     </div>
   `;
 }
@@ -712,10 +808,12 @@ function renderParkingResultsInner(lots) {
         : '';
 
       const capacityBadge = isKakao
-        ? `<span class="badge kakao">민영 · 카카오맵 PK6</span>`
-        : lot.hasRealtime
-          ? `<span class="badge realtime">${lot.realtimeAvailable !== null ? `실시간 잔여 ${lot.realtimeAvailable}면 / ` : '시영 실시간 대상 · '}총 ${lot.totalSpaces}면</span>`
-          : `<span class="badge public">총 ${lot.totalSpaces}면 · 실시간 미제공</span>`;
+        ? `<span class="badge kakao">민영 · 카카오맵</span>`
+        : lot.realtimeAvailable !== null
+          ? `<span class="badge realtime">잔여 ${lot.realtimeAvailable}면 / 총 ${lot.totalSpaces}면</span>`
+          : `<span class="badge public">총 ${lot.totalSpaces}면</span>`;
+
+      const categoryBadge = isKakao ? '' : `<span class="badge">${escapeHtml(lot.category)}</span>`;
 
       return `<li class="lot-item">
         <div class="lot-top">
@@ -724,7 +822,7 @@ function renderParkingResultsInner(lots) {
         </div>
         <div class="badges">
           ${capacityBadge}
-          <span class="badge">${escapeHtml(lot.category)}</span>
+          ${categoryBadge}
           ${lot.isFavorite ? '<span class="badge amber">★ 즐겨찾기</span>' : ''}
         </div>
         <p class="lot-addr">${escapeHtml(lot.address)}</p>
@@ -748,6 +846,7 @@ function renderParkingResultsInner(lots) {
   const savedOnlyKakaoHtml = savedOnlyKakao.length
     ? `<div class="disclaimer" style="margin-top:${lots.length ? '10px' : '0'}">
         <strong>저장된 민영 주차장 링크 (카카오 정책상 ID·URL만 보관)</strong>
+        ${lots.length === 0 ? '<p style="margin:4px 0 0">현재 기준 위치 반경 500m 밖의 저장 민영 주차장은 링크로 표시돼요.</p>' : ''}
         <ul class="list" style="margin-top:6px">
           ${savedOnlyKakao
             .map(
@@ -758,11 +857,34 @@ function renderParkingResultsInner(lots) {
             )
             .join('')}
         </ul>
+        ${lots.length === 0 ? '<button type="button" class="btn tonal sm" data-filter="all" style="margin-top:6px">전체 주차장 보기</button>' : ''}
       </div>`
     : '';
 
+  let emptyHtml = '';
+  if (!lots.length && !savedOnlyKakao.length) {
+    if (filter === 'favorite') {
+      const totalFavs = state.favoritePublicIds.length + state.favoriteKakaoPlaces.length;
+      const favMsg =
+        totalFavs === 0
+          ? '즐겨찾기 필터가 선택되어 있고 저장된 주차장이 없어 0곳으로 보여요. 전체 필터로 바꾸면 현재 기준 위치 주변 주차장을 볼 수 있어요.'
+          : '즐겨찾기 필터와 현재 검색어 조건에 맞는 주차장이 없어요.';
+      emptyHtml = `<div class="empty-box">
+        <p class="empty"><strong>즐겨찾기 필터가 켜져 있어요</strong><br/>${favMsg}</p>
+        <button type="button" class="btn tonal sm" data-filter="all">전체 주차장 보기</button>
+      </div>`;
+    } else if (filter !== 'all') {
+      emptyHtml = `<div class="empty-box">
+        <p class="empty">선택한 필터 조건에 맞는 주차장이 없어요.</p>
+        <button type="button" class="btn tonal sm" data-filter="all">전체 주차장 보기</button>
+      </div>`;
+    } else {
+      emptyHtml = '<p class="empty">조건에 맞는 주차장이 없어요.</p>';
+    }
+  }
+
   return `
-    ${lots.length ? `<ul class="list">${rows}</ul>` : savedOnlyKakao.length ? '' : '<p class="empty">조건에 맞는 주차장이 없어요.</p>'}
+    ${lots.length ? `<ul class="list">${rows}</ul>` : emptyHtml}
     ${savedOnlyKakaoHtml}
   `;
 }
@@ -832,12 +954,12 @@ function renderParkingTab() {
       <input id="searchInput" type="search" value="${escapeHtml(searchQuery)}" placeholder="주차장 이름, 도로명, 대치동 지번 검색" aria-label="주차장 검색" autocomplete="off" />
       <div class="seg-row" id="parkingFilterRow" role="group" aria-label="주차장 필터">
         <button class="pill soft ${filter === 'all' ? 'on' : ''}" data-filter="all">전체</button>
-        <button class="pill soft ${filter === 'realtime' ? 'on' : ''}" data-filter="realtime">시영 실시간 (2곳)</button>
+        <button class="pill soft ${filter === 'realtime' ? 'on' : ''}" data-filter="realtime">시영 공영 (2곳)</button>
         <button class="pill soft ${filter === 'public' ? 'on' : ''}" data-filter="public">공영만</button>
         <button class="pill soft ${filter === 'favorite' ? 'on' : ''}" data-filter="favorite">★ 즐겨찾기 (${state.favoritePublicIds.length + state.favoriteKakaoPlaces.length})</button>
       </div>
       <p class="disclaimer">
-        시영 실시간 잔여 대수(OA-21709)는 대치동 <strong>학여울역 공영주차장(180면)·영동6교밑 공영주차장(39면)</strong> 2곳만 제공돼요. 나머지 공영주차장은 총 면수와 짧은 주차 요금을 표시해요.
+        공영주차장은 서울시·강남구 공공데이터 기준 <strong>총 면수와 짧은 주차 요금</strong>을 표시해요. 실시간 잔여 대수는 현재 앱에서 조회하지 않아요.
       </p>
       <div id="kakaoStatusBox">${renderKakaoStatusBanner(kakaoShownCount)}</div>
     </section>
@@ -922,10 +1044,13 @@ function updateMapPickBar() {
   bar.hidden = false;
   bar.innerHTML = `
     <div class="map-pick-info">
-      <strong>가운데 핀 위치로 정하기</strong>
+      <strong>가운데 핀 좌표</strong>
       <span>${formatCoordPair(c.lat, c.lng)}</span>
     </div>
-    <button type="button" class="btn primary sm" id="applyMapCenterBtn">여기로 정하기</button>
+    <div class="map-pick-actions">
+      <button type="button" class="btn ghost sm" id="cancelMapPickBtn">취소</button>
+      <button type="button" class="btn primary sm" id="applyMapCenterBtn">이 좌표 선택</button>
+    </div>
   `;
 }
 
@@ -1043,28 +1168,72 @@ function mountExploreMap() {
  * - 어린이보호구역(스쿨존, 제88조제4항 단서 적용):
  *   도로교통법 시행령 [별표 7] 제3호 가목 — 승용자동차등 12만원 (같은 장소 2시간 이상 13만원, 일반 대비 3배)
  */
+function getInstantFineBadge(zone) {
+  if (zone.id === 'hydrant') return '과태료 8만원 (2배)';
+  if (zone.id === 'schoolzone') return '과태료 12만원 (3배)';
+  return '과태료 4만원';
+}
+
 function renderWarningTab() {
-  const zoneCards = INSTANT_ZONES.map(
-    (z) => `<div class="zone-card">
+  const origin = getOrigin();
+  const activeCctvs = CCTVS.filter((c) => evaluateCctvStatus(c, origin.pickupTime).active);
+  const activeCctvCount = activeCctvs.length;
+  const count24h = CCTVS.filter((c) => c.is24h).length;
+  const nearbyActiveCctvCount = activeCctvs.filter(
+    (c) => haversineMeters(origin.lat, origin.lng, c.lat, c.lng) <= 300,
+  ).length;
+  const allowedRoadsideCount = ROADSIDE_ZONES.filter((z) => evaluateRoadsideZone(z, origin.pickupTime).allowedNow).length;
+
+  const timeStatusBadge =
+    activeCctvCount > 0
+      ? `<span class="badge red">단속 CCTV ${activeCctvCount}대 운영 중</span>`
+      : `<span class="badge amber">일반 CCTV 운영 외 · 24시간 주의</span>`;
+
+  const timeStatusSummary =
+    activeCctvCount > 0
+      ? `하원 <strong>${escapeHtml(origin.pickupTime)}</strong> 기준 대치동 고정형 CCTV <strong>${activeCctvCount}대</strong>가 운영 중이며, 기준 위치 300m 이내에 <strong>${nearbyActiveCctvCount}대</strong>가 있어요. 5분 이상 정차 시 운전자 탑승 상태에서도 단속돼요.`
+      : `하원 <strong>${escapeHtml(origin.pickupTime)}</strong>은 일반 고정형 CCTV 운영 외 시간대(운영 중 <strong>0대</strong>)예요. 다만 대치동 학원가 일부 <strong>24시간 상시 단속 구간</strong>${count24h > 0 ? `(${count24h}곳)` : ''}과 아래 5대 즉시 단속 구역은 야간에도 단속돼요.`;
+
+  const timeStatusExtra =
+    allowedRoadsideCount > 0
+      ? `현재 시간대(${escapeHtml(origin.pickupTime)})에 이용 가능한 길가 주정차 허용 구역 ${allowedRoadsideCount}곳이 있어요.`
+      : `현재 시간대(${escapeHtml(origin.pickupTime)})에는 길가 허용 구역이 열려 있지 않아 합법 주차장 이용을 권장해요.`;
+
+  const zoneCards = INSTANT_ZONES.map((z) => {
+    const cleanWarn = String(z.warning || '').replace(/^잠깐도 안 됨\s*·\s*/, '');
+    return `<div class="zone-card">
       <div class="z-head">
         <span class="z-name">🚫 ${escapeHtml(z.name)}</span>
-        <span class="badge red">잠깐도 안 됨</span>
+        <span class="badge red">${escapeHtml(getInstantFineBadge(z))}</span>
       </div>
       <p class="z-rule">${escapeHtml(z.rule)}</p>
-      <p class="z-warn">${escapeHtml(z.warning)}</p>
-    </div>`,
-  ).join('');
+      <p class="z-warn">${escapeHtml(cleanWarn)}</p>
+    </div>`;
+  }).join('');
 
   return `
+    <section class="card ${activeCctvCount > 0 ? 'danger-card' : 'notice-card'}" id="warningTimeStatusCard" aria-label="하원 시간별 단속 현황">
+      <div class="card-head">
+        <h2>하원 ${escapeHtml(origin.pickupTime)} 단속 현황</h2>
+        ${timeStatusBadge}
+      </div>
+      <p class="warn-time-origin">📍 ${escapeHtml(origin.label)}</p>
+      <p class="warn-time-summary">${timeStatusSummary}</p>
+      <p class="disclaimer" style="margin-top:8px">${timeStatusExtra} <strong>대치동 특수:</strong> ${escapeHtml(RULES.daechi24hNote)}</p>
+      <div class="origin-actions" style="margin-top:8px">
+        <button type="button" class="btn tonal sm" id="openAcademyBtn">위치·시간 변경</button>
+      </div>
+    </section>
+
     <div class="warn-hero" role="alert">
       <h2>잠깐도 안 됨 · 주민신고 즉시 단속 구역</h2>
-      <p>아래 5곳은 5분 유예 없이 안전신문고 주민신고로 즉시 과태료가 부과돼요. 하원 대기 중이라도 반드시 합법 주차장을 이용해 주세요.</p>
+      <p>아래 5곳은 시간과 무관하게 5분 유예 없이 안전신문고 주민신고로 즉시 과태료가 부과돼요. 하원 대기 중이라도 합법 주차장을 이용해 주세요.</p>
     </div>
 
-    <section class="card danger-card" aria-label="주민신고 즉시 단속 장소">
+    <section class="card danger-card" aria-label="즉시 단속 5대 장소">
       <div class="card-head">
-        <h2>주민신고 즉시 단속 5대 장소</h2>
-        <span class="badge red">유예 없음</span>
+        <h2>즉시 단속 5대 장소</h2>
+        <span class="badge red">유예 없음 · 24시간</span>
       </div>
       ${zoneCards}
       <p class="disclaimer">
@@ -1116,13 +1285,12 @@ function renderWarningTab() {
 
     <section class="card">
       <div class="card-head">
-        <h2>내 학원·하원 기준 & 바로가기</h2>
-        <button type="button" class="btn tonal sm" id="openAcademyBtn">위치 설정</button>
+        <h2>홈 화면 바로가기</h2>
+        <button type="button" class="btn ghost sm" id="openShortcutGuide">추가 방법</button>
       </div>
-      <p style="margin:0 0 8px;font-size:13px;color:var(--sub)">
-        현재 기준: <strong>${escapeHtml(getOrigin().label)}</strong> · 하원 <strong>${escapeHtml(getOrigin().pickupTime)}</strong>
+      <p style="margin:0;font-size:13px;color:var(--sub)">
+        현재 기준: <strong>${escapeHtml(origin.label)}</strong> · 하원 <strong>${escapeHtml(origin.pickupTime)}</strong>
       </p>
-      <button type="button" class="btn ghost sm" id="openShortcutGuide">홈 화면 바로가기 안내</button>
     </section>
   `;
 }
@@ -1210,6 +1378,12 @@ view.addEventListener('click', (e) => {
     if (mapPickMode) {
       mapCrosshairCoord = activeMapController?.getCenter() || getOrigin();
     }
+    updateMapPickBar();
+    return;
+  }
+  if (btn.id === 'cancelMapPickBtn') {
+    mapPickMode = false;
+    activeMapController?.setCrosshairVisible(false);
     updateMapPickBar();
     return;
   }

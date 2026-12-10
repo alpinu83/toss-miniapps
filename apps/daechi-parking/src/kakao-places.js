@@ -406,6 +406,40 @@ export async function searchPrivateParkingKakao({
   });
 }
 
+const ALLOWED_SEARCH_DISTRICTS = new Set(['강남구', '서초구']);
+
+export function extractSeoulDistrict(place) {
+  const text = `${place?.roadAddress || ''} ${place?.address || ''}`;
+  const m = text.match(/([가-힣]+구)(?:\s|$)/);
+  return m ? m[1] : '';
+}
+
+export function isAllowedSearchDistrict(place) {
+  const district = extractSeoulDistrict(place);
+  if (!district) return true;
+  return ALLOWED_SEARCH_DISTRICTS.has(district);
+}
+
+function filterAndOrderLocationItems(rawItems) {
+  const filtered = (rawItems || [])
+    .map(normalizeKakaoPlace)
+    .filter(
+      (item) =>
+        item.name &&
+        isInsideGangnamSearchBounds(item.lat, item.lng) &&
+        isAllowedSearchDistrict(item),
+    );
+  // 강남구 결과를 서초구보다 먼저 노출 (같은 구 안에서는 원래 순서 유지)
+  return filtered
+    .map((item, idx) => ({ item, idx, district: extractSeoulDistrict(item) }))
+    .sort((a, b) => {
+      const rank = (d) => (d === '강남구' ? 0 : d === '서초구' ? 1 : 2);
+      return rank(a.district) - rank(b.district) || a.idx - b.idx;
+    })
+    .map((entry) => entry.item)
+    .slice(0, LOCATION_SEARCH_MAX_ITEMS);
+}
+
 function isInsideGangnamSearchBounds(lat, lng) {
   return (
     Number.isFinite(lat) &&
@@ -477,10 +511,7 @@ export async function searchLocationsViaProxy({
       return { status: 'error', reason: 'proxy-invalid-response', items: [], source: 'proxy' };
     }
 
-    const items = payload.items
-      .map(normalizeKakaoPlace)
-      .filter((item) => item.name && isInsideGangnamSearchBounds(item.lat, item.lng))
-      .slice(0, LOCATION_SEARCH_MAX_ITEMS);
+    const items = filterAndOrderLocationItems(payload.items);
 
     if (items.length === 0 || payload.status === 'empty') {
       return { status: 'empty', reason: 'empty', items: [], source: 'proxy' };
@@ -542,10 +573,7 @@ export async function searchLocationsViaSdk({
             const OK = kakao.maps.services.Status.OK;
             const ZERO = kakao.maps.services.Status.ZERO_RESULT;
             if (status === OK && Array.isArray(data)) {
-              const items = data
-                .map(normalizeKakaoPlace)
-                .filter((item) => item.name && isInsideGangnamSearchBounds(item.lat, item.lng))
-                .slice(0, LOCATION_SEARCH_MAX_ITEMS);
+              const items = filterAndOrderLocationItems(data);
               if (items.length === 0) {
                 done({ status: 'empty', reason: 'empty', items: [], source: 'sdk' });
               } else {
@@ -640,7 +668,7 @@ export function describeKakaoStatus({
     return {
       tone: 'info',
       text: '민영 주차장(카카오맵 PK6) 불러오는 중…',
-      detail: '반경 500m 내 민영 주차장을 실시간 조회하고 있어요.',
+      detail: '반경 500m 내 민영 주차장을 조회하고 있어요.',
       code: '',
       showRetry: false,
     };
@@ -684,7 +712,7 @@ export function describeKakaoStatus({
   return {
     tone: 'ok',
     text: `장소 검색: 카카오맵 오픈 API · 반경 500m 민영 PK6 ${shownCount}곳 표시`,
-    detail: '공영주차장과 중복 시 공공데이터를 우선 표시해요.',
+    detail: '공영주차장·같은 주소 중복 항목은 하나로 정리해 표시해요.',
     code: '',
     showRetry: false,
   };
