@@ -1,0 +1,25 @@
+{
+  "$schema": "https://unpkg.com/wrangler@latest/config-schema.json",
+  "name": "daechi-parking-kakao-proxy",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  // 기본 CORS 허용 출처는 토스 미니앱 2개 도메인으로 고정됩니다.
+  // 미리보기/개발 출처가 필요할 때만 쉼표 구분 HTTPS 출처를 EXTRA_ALLOWED_ORIGINS에 추가하세요.
+  "vars": {
+    "EXTRA_ALLOWED_ORIGINS": ""
+  }
+  // 필수 비밀값 (코드·설정에 넣지 말고 대시보드 또는 `npx wrangler secret put`으로 등록):
+  // - KAKAO_REST_API_KEY : 카카오 디벨로퍼스 앱(1688281) REST API 키
+}

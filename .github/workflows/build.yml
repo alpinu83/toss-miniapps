@@ -64,10 +64,12 @@ jobs:
         env:
           VITE_AD_MODE: ${{ env.AD_MODE }}
           KAKAO_JS_KEY: ${{ matrix.app == 'daechi-parking' && secrets.KAKAO_JS_KEY || '' }}
+          KAKAO_PROXY_URL: ${{ matrix.app == 'daechi-parking' && (vars.KAKAO_PROXY_URL || secrets.KAKAO_PROXY_URL) || '' }}
         run: npm run build
       - name: Check bundle
         env:
           KAKAO_JS_KEY: ${{ matrix.app == 'daechi-parking' && secrets.KAKAO_JS_KEY || '' }}
+          KAKAO_PROXY_URL: ${{ matrix.app == 'daechi-parking' && (vars.KAKAO_PROXY_URL || secrets.KAKAO_PROXY_URL) || '' }}
         run: |
           ls -la
           ls *.ait
@@ -78,13 +80,25 @@ jobs:
               const fs = require("fs");
               const path = require("path");
               const key = (process.env.KAKAO_JS_KEY || "").trim();
-              if (!key) {
-                console.log("kakao js key: unset (length: 0, private parking list hidden)");
-                process.exit(0);
-              }
+              const proxyUrl = (process.env.KAKAO_PROXY_URL || "").trim();
               const dir = path.join(process.cwd(), "dist", "assets");
               const jsFiles = fs.readdirSync(dir).filter((f) => f.endsWith(".js"));
-              const found = jsFiles.some((f) => fs.readFileSync(path.join(dir, f), "utf8").includes(key));
+              const contents = jsFiles.map((f) => fs.readFileSync(path.join(dir, f), "utf8"));
+              if (proxyUrl) {
+                const foundProxy = contents.some((c) => c.includes(proxyUrl));
+                console.log(`kakao proxy url set, embedded in dist JS: ${foundProxy}`);
+                if (!foundProxy) {
+                  console.error("ERROR: KAKAO_PROXY_URL is set but not found in dist/assets/*.js");
+                  process.exit(1);
+                }
+              } else {
+                console.log("kakao proxy url: unset (will use JS SDK fallback if KAKAO_JS_KEY is set)");
+              }
+              if (!key) {
+                console.log("kakao js key: unset (length: 0)");
+                process.exit(0);
+              }
+              const found = contents.some((c) => c.includes(key));
               console.log(`kakao js key length: ${key.length}, embedded in dist JS: ${found}`);
               if (!found) {
                 console.error("ERROR: KAKAO_JS_KEY is set but not found in dist/assets/*.js");
@@ -120,6 +134,17 @@ jobs:
         with:
           name: web-${{ matrix.app }}
           path: apps/${{ matrix.app }}/dist
+
+  test-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test Cloudflare Worker proxy
+        working-directory: workers/kakao-parking-proxy
+        run: npm test
 
   preview:
     # 테스트 광고 빌드만 미리보기 페이지로 올린다(일반 브라우저에서는 광고가 뜨지 않음).
