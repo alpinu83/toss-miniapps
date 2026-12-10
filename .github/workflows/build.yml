@@ -63,13 +63,35 @@ jobs:
       - name: Build (.ait)
         env:
           VITE_AD_MODE: ${{ env.AD_MODE }}
+          KAKAO_JS_KEY: ${{ matrix.app == 'daechi-parking' && secrets.KAKAO_JS_KEY || '' }}
         run: npm run build
       - name: Check bundle
+        env:
+          KAKAO_JS_KEY: ${{ matrix.app == 'daechi-parking' && secrets.KAKAO_JS_KEY || '' }}
         run: |
           ls -la
           ls *.ait
           echo "ad mode: $AD_MODE"
           if [ "$AD_MODE" = "live" ]; then grep -q "ait.v2.live" -r dist; else grep -q "ait-ad-test-banner-id" -r dist; fi
+          if [ "${{ matrix.app }}" = "daechi-parking" ]; then
+            node -e '
+              const fs = require("fs");
+              const path = require("path");
+              const key = (process.env.KAKAO_JS_KEY || "").trim();
+              if (!key) {
+                console.log("kakao js key: unset (length: 0, private parking list hidden)");
+                process.exit(0);
+              }
+              const dir = path.join(process.cwd(), "dist", "assets");
+              const jsFiles = fs.readdirSync(dir).filter((f) => f.endsWith(".js"));
+              const found = jsFiles.some((f) => fs.readFileSync(path.join(dir, f), "utf8").includes(key));
+              console.log(`kakao js key length: ${key.length}, embedded in dist JS: ${found}`);
+              if (!found) {
+                console.error("ERROR: KAKAO_JS_KEY is set but not found in dist/assets/*.js");
+                process.exit(1);
+              }
+            '
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app }}-${{ env.AD_MODE }}

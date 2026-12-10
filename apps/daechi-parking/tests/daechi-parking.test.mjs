@@ -13,7 +13,7 @@ import {
   evaluateCctvStatus,
   evaluateRoadsideZone,
 } from '../src/parking-logic.js';
-import { hasKakaoKey, searchPrivateParkingKakao } from '../src/kakao-places.js';
+import { getKakaoJsKey, hasKakaoKey, searchPrivateParkingKakao } from '../src/kakao-places.js';
 import {
   createInitialState,
   normalizeState,
@@ -103,8 +103,18 @@ test('public parking deduplicates overlapping Kakao PK6 results and prefers publ
 
 test('Kakao PK6 gracefully returns no-key and empty list when KAKAO_JS_KEY is unset', async () => {
   assert.equal(hasKakaoKey(''), false);
+  assert.equal(hasKakaoKey('   '), false);
+  assert.equal(getKakaoJsKey('   '), '');
+  assert.equal(hasKakaoKey('test-key-value'), true);
+  assert.equal(getKakaoJsKey('  test-key-value  '), 'test-key-value');
   const res = await searchPrivateParkingKakao({ lat: 37.4981, lng: 127.0626, apiKey: '' });
   assert.equal(res.status, 'no-key');
+  assert.deepEqual(res.items, []);
+});
+
+test('Kakao PK6 returns error cleanly in non-DOM environments even when key is present', async () => {
+  const res = await searchPrivateParkingKakao({ lat: 37.4981, lng: 127.0626, apiKey: 'test-key-value' });
+  assert.equal(res.status, 'error');
   assert.deepEqual(res.items, []);
 });
 

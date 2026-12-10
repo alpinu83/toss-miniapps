@@ -8,6 +8,7 @@
 /* global __KAKAO_JS_KEY__ */
 
 let sdkPromise = null;
+const KAKAO_SDK_TIMEOUT_MS = 10000;
 
 export function getKakaoJsKey(overrideKey) {
   if (typeof overrideKey === 'string') return overrideKey.trim();
@@ -29,27 +30,42 @@ function loadKakaoSdk(key) {
   if (sdkPromise) return sdkPromise;
 
   sdkPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sdkPromise = null;
+      reject(err);
+    };
+    const timer = setTimeout(() => {
+      finishReject(new Error('kakao-sdk-timeout'));
+    }, KAKAO_SDK_TIMEOUT_MS);
+
     const script = document.createElement('script');
     script.async = true;
     script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&libraries=services&autoload=false`;
     script.onload = () => {
       if (!window.kakao?.maps?.load) {
-        sdkPromise = null;
-        reject(new Error('kakao-sdk-unavailable'));
+        finishReject(new Error('kakao-sdk-unavailable'));
         return;
       }
       window.kakao.maps.load(() => {
         if (window.kakao?.maps?.services?.Places) {
-          resolve(window.kakao);
+          finishResolve(window.kakao);
         } else {
-          sdkPromise = null;
-          reject(new Error('kakao-services-unavailable'));
+          finishReject(new Error('kakao-services-unavailable'));
         }
       });
     };
     script.onerror = () => {
-      sdkPromise = null;
-      reject(new Error('kakao-sdk-load-failed'));
+      finishReject(new Error('kakao-sdk-load-failed'));
     };
     document.head.appendChild(script);
   });
