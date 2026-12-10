@@ -23,6 +23,17 @@ export const SVG_H = 340;
 export const SVG_MIN_ZOOM = 1;
 export const SVG_MAX_ZOOM = 4;
 
+export function isInsideDaechiSvgBounds(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= DAECHI_MAP_BOUNDS.minLat &&
+    lat <= DAECHI_MAP_BOUNDS.maxLat &&
+    lng >= DAECHI_MAP_BOUNDS.minLng &&
+    lng <= DAECHI_MAP_BOUNDS.maxLng
+  );
+}
+
 export function projectCoord(lat, lng) {
   const x = ((lng - DAECHI_MAP_BOUNDS.minLng) / (DAECHI_MAP_BOUNDS.maxLng - DAECHI_MAP_BOUNDS.minLng)) * SVG_W;
   const y = ((DAECHI_MAP_BOUNDS.maxLat - lat) / (DAECHI_MAP_BOUNDS.maxLat - DAECHI_MAP_BOUNDS.minLat)) * SVG_H;
@@ -254,7 +265,7 @@ export function renderDaechiSvgMarkup({
           const color = c.is24h ? '#e11d48' : st.active ? '#f59e0b' : '#94a3b8';
           const fillAlpha = c.is24h ? 'rgba(225,29,72,0.14)' : st.active ? 'rgba(245,158,11,0.12)' : 'rgba(148,163,184,0.10)';
           return `<g class="map-pin" data-map-pin="cctv:${escapeHtml(c.id)}" tabindex="0" role="button" aria-label="${escapeHtml(c.location)}">
-            <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${((sel ? 1.8 : 0.8) * inv).toFixed(2)}" stroke-dasharray="${sel ? 'none' : `${(3 * inv).toFixed(1)} ${(2 * inv).toFixed(1)}`}" />
+            <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${((sel ? 1.8 : 0.8) * inv).toFixed(2)}" stroke-dasharray="${sel ? 'none' : `${(3 * inv).toFixed(1)} ${(2 * inv).toFixed(1)}`}" pointer-events="none" />
             <circle cx="${p.x}" cy="${p.y}" r="${(8.2 * inv).toFixed(2)}" fill="${color}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.3 : 1.3) * inv).toFixed(2)}" />
             <text x="${p.x}" y="${(p.y + 3 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(8 * inv).toFixed(2)}" font-weight="800">${c.is24h ? '24' : 'C'}</text>
           </g>`;
@@ -279,7 +290,7 @@ export function renderDaechiSvgMarkup({
   const originPin = origin
     ? (() => {
         const p = projectCoord(origin.lat, origin.lng);
-        return `<g class="map-origin" aria-label="내 학원 기준 위치">
+        return `<g class="map-origin" aria-label="기준 위치">
           <circle cx="${p.x}" cy="${p.y}" r="${(13.5 * inv).toFixed(2)}" fill="rgba(49,130,246,0.22)" stroke="#3182f6" stroke-width="${(1.2 * inv).toFixed(2)}" />
           <circle cx="${p.x}" cy="${p.y}" r="${(6 * inv).toFixed(2)}" fill="#191f28" stroke="#ffffff" stroke-width="${(2 * inv).toFixed(2)}" />
         </g>`;
@@ -308,7 +319,7 @@ export function renderDaechiMap(options) {
         <span><i class="dot red"></i>24시간 CCTV (반경 100m)</span>
         <span><i class="dot amber"></i>일반 CCTV</span>
         <span><i class="dot green"></i>길가 허용</span>
-        <span><i class="dot dark"></i>내 위치</span>
+        <span><i class="dot dark"></i>기준 위치</span>
       </div>
     </div>
   `;
@@ -354,6 +365,14 @@ export function mountInteractiveMap(
 
   let destroyed = false;
   let currentOrigin = origin || { lat: 37.4981, lng: 127.0626 };
+  let targetCenter = {
+    lat: roundCoord5(currentOrigin.lat),
+    lng: roundCoord5(currentOrigin.lng),
+  };
+  let hasExplicitCenter = true;
+  let programmaticMove = false;
+  let programmaticTimer = null;
+  let suppressTapUntil = 0;
   let currentLayers = { ...layers };
   let currentSelectedPinId = selectedPinId;
   let currentPickupTime = pickupTime;
@@ -367,10 +386,35 @@ export function mountInteractiveMap(
     zoom: initialZoom,
   });
 
+  function beginProgrammaticMove(durationMs = 320) {
+    programmaticMove = true;
+    if (programmaticTimer) {
+      clearTimeout(programmaticTimer);
+      programmaticTimer = null;
+    }
+    programmaticTimer = setTimeout(() => {
+      programmaticTimer = null;
+      programmaticMove = false;
+    }, durationMs);
+  }
+
+  function clearProgrammaticMove() {
+    if (programmaticTimer) {
+      clearTimeout(programmaticTimer);
+      programmaticTimer = null;
+    }
+    programmaticMove = false;
+  }
+
+  function suppressNextTap(ms = 350) {
+    suppressTapUntil = Date.now() + Math.max(0, Number(ms) || 0);
+  }
+
   // Kakao Map 인스턴스 및 오버레이 관리
   let kakaoInstance = null;
   let kakaoMap = null;
   let kakaoOverlays = [];
+  let kakaoOverlayMeta = [];
   let kakaoCircles = [];
 
   container.innerHTML = `
@@ -386,9 +430,13 @@ export function mountInteractiveMap(
         <div class="map-controls" role="group" aria-label="지도 확대 축소">
           <button type="button" class="map-ctrl-btn" data-map-zoom="in" aria-label="지도 확대">+</button>
           <button type="button" class="map-ctrl-btn" data-map-zoom="out" aria-label="지도 축소">−</button>
-          <button type="button" class="map-ctrl-btn map-ctrl-recenter" data-map-recenter="1" aria-label="내 위치로 이동" title="내 위치로">⌖</button>
+          <button type="button" class="map-ctrl-btn map-ctrl-recenter" data-map-recenter="1" aria-label="기준 위치로 이동" title="기준 위치로">⌖</button>
         </div>
         <div class="map-zoom-badge" data-zoom-badge></div>
+        <div class="map-empty-hint" data-map-empty-hint hidden>
+          <span>이 확대 범위에 마커 없음</span>
+          <button type="button" class="map-empty-zoom-btn" data-map-zoom="out">주변 보기(−)</button>
+        </div>
       </div>
       ${
         mode === 'explore'
@@ -397,7 +445,7 @@ export function mountInteractiveMap(
               <span><i class="dot red"></i>24시간 CCTV (100m)</span>
               <span><i class="dot amber"></i>일반 CCTV</span>
               <span><i class="dot green"></i>길가 허용</span>
-              <span><i class="dot dark"></i>내 위치</span>
+              <span><i class="dot dark"></i>기준 위치</span>
             </div>`
           : ''
       }
@@ -409,6 +457,7 @@ export function mountInteractiveMap(
   const svgHost = container.querySelector('[data-svg-host]');
   const crosshairEl = container.querySelector('[data-map-crosshair]');
   const zoomBadgeEl = container.querySelector('[data-zoom-badge]');
+  const emptyHintEl = container.querySelector('[data-map-empty-hint]');
 
   function renderStatusBar() {
     if (destroyed || !statusEl) return;
@@ -438,19 +487,27 @@ export function mountInteractiveMap(
   }
 
   function emitCenterCoord() {
-    if (typeof onCenterChange !== 'function') return;
+    if (programmaticMove || typeof onCenterChange !== 'function') return;
     if (engine === 'kakao' && kakaoMap) {
       const c = kakaoMap.getCenter();
-      onCenterChange({ lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) });
+      const coord = { lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) };
+      targetCenter = coord;
+      hasExplicitCenter = false;
+      onCenterChange(coord);
     } else {
-      onCenterChange(getSvgCenterCoord(svgViewport));
+      const coord = getSvgCenterCoord(svgViewport);
+      targetCenter = coord;
+      hasExplicitCenter = false;
+      onCenterChange(coord);
     }
   }
 
   function renderSvg() {
     if (destroyed || !svgHost) return;
+    if (emptyHintEl) emptyHintEl.hidden = true;
+    const svgOrigin = mode === 'picker' ? targetCenter : currentOrigin;
     svgHost.innerHTML = renderDaechiSvgMarkup({
-      origin: currentOrigin,
+      origin: svgOrigin,
       publicLots,
       cctvs,
       roadsideZones,
@@ -474,7 +531,63 @@ export function mountInteractiveMap(
       } catch {}
     }
     kakaoOverlays = [];
+    kakaoOverlayMeta = [];
     kakaoCircles = [];
+  }
+
+  function syncKakaoOverlaysAfterZoom({ allowRemount = true } = {}) {
+    if (destroyed || engine !== 'kakao' || !kakaoMap) return;
+    updateZoomBadge();
+    for (const ov of kakaoOverlays) {
+      try {
+        if (typeof ov.getMap === 'function' && ov.getMap() !== kakaoMap) {
+          ov.setMap(kakaoMap);
+        }
+      } catch {}
+    }
+    for (const circle of kakaoCircles) {
+      try {
+        if (typeof circle.getMap === 'function' && circle.getMap() !== kakaoMap) {
+          circle.setMap(kakaoMap);
+        }
+      } catch {}
+    }
+
+    let inBoundsCount = -1;
+    if (typeof kakaoMap.getBounds === 'function') {
+      try {
+        const bounds = kakaoMap.getBounds();
+        const sw = bounds?.getSouthWest?.();
+        const ne = bounds?.getNorthEast?.();
+        if (sw && ne) {
+          const minLat = sw.getLat();
+          const maxLat = ne.getLat();
+          const minLng = sw.getLng();
+          const maxLng = ne.getLng();
+          inBoundsCount = kakaoOverlayMeta.filter(
+            (m) => m.lat >= minLat && m.lat <= maxLat && m.lng >= minLng && m.lng <= maxLng,
+          ).length;
+        }
+      } catch {}
+    }
+
+    // 확대/축소 후 뷰포트 안에 마커가 있는데 DOM에서 누락된 경우 오버레이를 재부착해 마커 유지
+    if (
+      allowRemount &&
+      inBoundsCount > 0 &&
+      kakaoHost &&
+      typeof kakaoHost.querySelectorAll === 'function' &&
+      kakaoHost.querySelectorAll('.kmap-pin').length === 0
+    ) {
+      renderKakaoOverlays();
+      return;
+    }
+
+    if (emptyHintEl) {
+      const lv = typeof kakaoMap.getLevel === 'function' ? kakaoMap.getLevel() : 4;
+      const shouldShow = kakaoOverlayMeta.length > 0 && inBoundsCount === 0 && lv < 6;
+      emptyHintEl.hidden = !shouldShow;
+    }
   }
 
   function renderKakaoOverlays() {
@@ -516,6 +629,7 @@ export function mountInteractiveMap(
         });
         ov.setMap(kakaoMap);
         kakaoOverlays.push(ov);
+        kakaoOverlayMeta.push({ kind: 'cctv', lat: c.lat, lng: c.lng });
       }
     }
 
@@ -537,6 +651,7 @@ export function mountInteractiveMap(
         });
         ov.setMap(kakaoMap);
         kakaoOverlays.push(ov);
+        kakaoOverlayMeta.push({ kind: 'roadside', lat: z.lat, lng: z.lng });
       }
     }
 
@@ -558,13 +673,14 @@ export function mountInteractiveMap(
         });
         ov.setMap(kakaoMap);
         kakaoOverlays.push(ov);
+        kakaoOverlayMeta.push({ kind: 'parking', lat: lot.lat, lng: lot.lng });
       }
     }
 
     if (currentOrigin && mode === 'explore') {
       const originDom = document.createElement('div');
       originDom.className = 'kmap-origin-dot';
-      originDom.setAttribute('aria-label', '내 위치');
+      originDom.setAttribute('aria-label', '기준 위치');
       const ov = new maps.CustomOverlay({
         position: new maps.LatLng(currentOrigin.lat, currentOrigin.lng),
         content: originDom,
@@ -574,6 +690,8 @@ export function mountInteractiveMap(
       ov.setMap(kakaoMap);
       kakaoOverlays.push(ov);
     }
+
+    syncKakaoOverlaysAfterZoom({ allowRemount: false });
   }
 
   // ---------- SVG 제스처 (드래그 이동, 핀치 줌, 휠 줌, 길게 누르기, 핀 클릭) ----------
@@ -614,7 +732,7 @@ export function mountInteractiveMap(
   }
 
   svgHost.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('[data-map-pin]')) return;
+    if (mode !== 'picker' && e.target.closest('[data-map-pin]')) return;
     if (e.button !== undefined && e.button !== 0) return;
     dragState = {
       pointerId: e.pointerId,
@@ -644,7 +762,10 @@ export function mountInteractiveMap(
     const dy = (e.clientY - dragState.lastY) / rect.height;
     dragState.lastX = e.clientX;
     dragState.lastY = e.clientY;
+    clearProgrammaticMove();
     svgViewport = panSvgViewport(svgViewport, dx, dy);
+    targetCenter = getSvgCenterCoord(svgViewport);
+    hasExplicitCenter = false;
     renderSvg();
     emitCenterCoord();
   });
@@ -654,9 +775,12 @@ export function mountInteractiveMap(
     if (!dragState || e.pointerId !== dragState.pointerId) return;
     const wasTap = !dragState.moved;
     dragState = null;
-    if (wasTap && mode === 'picker') {
+    if (wasTap && mode === 'picker' && Date.now() >= suppressTapUntil) {
+      clearProgrammaticMove();
       const coord = clientPointToSvgCoord(e.clientX, e.clientY);
       svgViewport = createSvgViewport({ centerLat: coord.lat, centerLng: coord.lng, zoom: svgViewport.zoom });
+      targetCenter = getSvgCenterCoord(svgViewport);
+      hasExplicitCenter = false;
       renderSvg();
       emitCenterCoord();
     }
@@ -696,7 +820,10 @@ export function mountInteractiveMap(
         const fx = rect.width ? (pinchState.midX - rect.left) / rect.width : 0.5;
         const fy = rect.height ? (pinchState.midY - rect.top) / rect.height : 0.5;
         pinchState.dist = dist;
+        clearProgrammaticMove();
         svgViewport = zoomSvgViewport(svgViewport, factor, fx, fy);
+        targetCenter = getSvgCenterCoord(svgViewport);
+        hasExplicitCenter = false;
         renderSvg();
         emitCenterCoord();
       }
@@ -716,7 +843,10 @@ export function mountInteractiveMap(
       const fx = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
       const fy = rect.height ? (e.clientY - rect.top) / rect.height : 0.5;
       const factor = e.deltaY < 0 ? 1.25 : 0.8;
+      clearProgrammaticMove();
       svgViewport = zoomSvgViewport(svgViewport, factor, fx, fy);
+      targetCenter = getSvgCenterCoord(svgViewport);
+      hasExplicitCenter = false;
       renderSvg();
       emitCenterCoord();
     },
@@ -738,12 +868,36 @@ export function mountInteractiveMap(
       if (engine === 'kakao' && kakaoMap) {
         const cur = kakaoMap.getLevel();
         const next = dir === 'in' ? Math.max(1, cur - 1) : Math.min(7, cur + 1);
-        kakaoMap.setLevel(next, { animate: true });
-        updateZoomBadge();
+        const anchor =
+          hasExplicitCenter && Number.isFinite(targetCenter?.lat) && Number.isFinite(targetCenter?.lng)
+            ? { lat: targetCenter.lat, lng: targetCenter.lng }
+            : null;
+        // 애니메이션 없는 즉시 확대·축소 + programmaticMove 가드로 직전 좌표 복귀 및 마커 누락 방지
+        beginProgrammaticMove(320);
+        kakaoMap.setLevel(next);
+        if (anchor && kakaoInstance && typeof kakaoMap.setCenter === 'function') {
+          kakaoMap.setCenter(new kakaoInstance.maps.LatLng(anchor.lat, anchor.lng));
+        }
+        syncKakaoOverlaysAfterZoom();
       } else {
-        svgViewport = zoomSvgViewport(svgViewport, dir === 'in' ? 1.4 : 1 / 1.4);
-        renderSvg();
-        emitCenterCoord();
+        const nextZoom = Math.max(
+          SVG_MIN_ZOOM,
+          Math.min(SVG_MAX_ZOOM, svgViewport.zoom * (dir === 'in' ? 1.4 : 1 / 1.4)),
+        );
+        if (hasExplicitCenter && Number.isFinite(targetCenter?.lat) && Number.isFinite(targetCenter?.lng)) {
+          svgViewport = createSvgViewport({
+            centerLat: targetCenter.lat,
+            centerLng: targetCenter.lng,
+            zoom: nextZoom,
+          });
+          renderSvg();
+        } else {
+          clearProgrammaticMove();
+          svgViewport = zoomSvgViewport(svgViewport, dir === 'in' ? 1.4 : 1 / 1.4);
+          targetCenter = getSvgCenterCoord(svgViewport);
+          renderSvg();
+          emitCenterCoord();
+        }
       }
       return;
     }
@@ -751,6 +905,9 @@ export function mountInteractiveMap(
     const recenterBtn = e.target.closest('[data-map-recenter]');
     if (recenterBtn) {
       setCenter(currentOrigin.lat, currentOrigin.lng);
+      if (typeof onCenterChange === 'function') {
+        onCenterChange({ lat: roundCoord5(currentOrigin.lat), lng: roundCoord5(currentOrigin.lng) });
+      }
       return;
     }
 
@@ -822,6 +979,7 @@ export function mountInteractiveMap(
       svgHost.hidden = true;
 
       const center = getCurrentCenter();
+      beginProgrammaticMove(320);
       const map = new kakao.maps.Map(kakaoHost, {
         center: new kakao.maps.LatLng(center.lat, center.lng),
         level: initialKakaoLevel,
@@ -835,20 +993,30 @@ export function mountInteractiveMap(
       fallbackReason = '';
 
       if (kakao.maps.event && typeof kakao.maps.event.addListener === 'function') {
+        kakao.maps.event.addListener(map, 'dragstart', () => {
+          clearProgrammaticMove();
+          hasExplicitCenter = false;
+        });
         kakao.maps.event.addListener(map, 'zoom_changed', () => {
-          updateZoomBadge();
+          syncKakaoOverlaysAfterZoom();
         });
         kakao.maps.event.addListener(map, 'center_changed', () => {
           emitCenterCoord();
         });
         kakao.maps.event.addListener(map, 'idle', () => {
+          syncKakaoOverlaysAfterZoom();
           emitCenterCoord();
         });
         if (mode === 'picker') {
           kakao.maps.event.addListener(map, 'click', (mouseEvent) => {
+            if (Date.now() < suppressTapUntil) return;
             if (mouseEvent?.latLng) {
-              map.panTo(mouseEvent.latLng);
-              emitCenterCoord();
+              const lat = roundCoord5(mouseEvent.latLng.getLat());
+              const lng = roundCoord5(mouseEvent.latLng.getLng());
+              setCenter(lat, lng);
+              if (typeof onCenterChange === 'function') {
+                onCenterChange({ lat, lng });
+              }
             }
           });
         }
@@ -857,12 +1025,14 @@ export function mountInteractiveMap(
       renderStatusBar();
       renderKakaoOverlays();
       updateZoomBadge();
-      emitCenterCoord();
-      // 컨테이너 표시 직후 타일 크기 보정
+      // 컨테이너 표시 직후 타일 크기 보정 (초기 center가 아닌 최신 목표 중심으로 유지)
       setTimeout(() => {
         if (!destroyed && kakaoMap && typeof kakaoMap.relayout === 'function') {
+          const latest = getCurrentCenter();
+          beginProgrammaticMove(250);
           kakaoMap.relayout();
-          kakaoMap.setCenter(new kakao.maps.LatLng(center.lat, center.lng));
+          kakaoMap.setCenter(new kakao.maps.LatLng(latest.lat, latest.lng));
+          syncKakaoOverlaysAfterZoom();
         }
       }, 60);
     } catch (err) {
@@ -877,6 +1047,9 @@ export function mountInteractiveMap(
   }
 
   function getCurrentCenter() {
+    if (hasExplicitCenter && Number.isFinite(targetCenter?.lat) && Number.isFinite(targetCenter?.lng)) {
+      return { lat: targetCenter.lat, lng: targetCenter.lng };
+    }
     if (engine === 'kakao' && kakaoMap) {
       const c = kakaoMap.getCenter();
       return { lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) };
@@ -886,29 +1059,40 @@ export function mountInteractiveMap(
 
   function setCenter(lat, lng, { kakaoLevel, svgZoom } = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const nextLat = roundCoord5(lat);
+    const nextLng = roundCoord5(lng);
+    targetCenter = { lat: nextLat, lng: nextLng };
+    hasExplicitCenter = true;
+    beginProgrammaticMove(320);
+
     svgViewport = createSvgViewport({
-      centerLat: lat,
-      centerLng: lng,
+      centerLat: nextLat,
+      centerLng: nextLng,
       zoom: svgZoom ?? Math.max(svgViewport.zoom, mode === 'picker' ? 2.2 : 1.8),
     });
     if (engine === 'kakao' && kakaoMap && kakaoInstance) {
-      const pos = new kakaoInstance.maps.LatLng(lat, lng);
-      if (typeof kakaoMap.panTo === 'function') kakaoMap.panTo(pos);
-      else kakaoMap.setCenter(pos);
+      const pos = new kakaoInstance.maps.LatLng(nextLat, nextLng);
+      // setLevel 먼저 → 애니메이션 없는 setCenter 순서로 호출해 이동 끊김과 옛 좌표 덮어쓰기를 방지한다.
       if (Number.isFinite(kakaoLevel) && typeof kakaoMap.setLevel === 'function') {
         kakaoMap.setLevel(kakaoLevel);
       }
-      updateZoomBadge();
+      if (typeof kakaoMap.setCenter === 'function') {
+        kakaoMap.setCenter(pos);
+      } else if (typeof kakaoMap.panTo === 'function') {
+        kakaoMap.panTo(pos);
+      }
+      syncKakaoOverlaysAfterZoom();
     } else {
       renderSvg();
     }
-    emitCenterCoord();
   }
 
   function setCrosshairVisible(visible) {
     pickCrosshairVisible = Boolean(visible);
     if (crosshairEl) crosshairEl.hidden = !pickCrosshairVisible;
-    emitCenterCoord();
+    if (typeof onCenterChange === 'function') {
+      onCenterChange(getCurrentCenter());
+    }
   }
 
   function update({
@@ -930,6 +1114,7 @@ export function mountInteractiveMap(
 
   function destroy() {
     destroyed = true;
+    clearProgrammaticMove();
     clearLongPress();
     clearKakaoOverlays();
     kakaoMap = null;
@@ -945,6 +1130,8 @@ export function mountInteractiveMap(
     getFallbackReason: () => fallbackReason,
     getCenter: getCurrentCenter,
     setCenter,
+    suppressNextTap,
+    isProgrammaticMoving: () => programmaticMove,
     setCrosshairVisible,
     update,
     destroy,

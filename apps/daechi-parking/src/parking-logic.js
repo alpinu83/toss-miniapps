@@ -114,8 +114,89 @@ export function isDuplicateWithPublic(kakaoPlace, publicLots) {
 }
 
 /**
- * 공영주차장(공공데이터) + 카카오 PK6 민영주차장 병합 (중복 시 공영 우선, 거리순 정렬).
- * 시영 실시간 잔여 면수는 hasRealtime === true 인 2곳(학여울역·영동6교밑)만 노출.
+ * 민영 주차장 주소 중복 판정용 주소 정규화.
+ * - "서울특별시/서울시/서울", "지하", 괄호·공백을 정리해 같은 건물/지번의 중복 등록을 판정한다.
+ *   예: "서울 강남구 남부순환로 지하 3104" === "서울 강남구 남부순환로 3104"
+ *   예: "서울 강남구 영동대로 217" === "서울 강남구 영동대로 217"
+ */
+export function normalizeParkingAddress(addr) {
+  return String(addr || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/서울특별시|서울시|서울/g, '')
+    .replace(/지하/g, '')
+    .replace(/[^a-z0-9가-힣-]/g, '');
+}
+
+/**
+ * 민영(카카오 PK6) 주차장끼리 같은 주소·같은 건물 중복 항목을 하나로 합친다.
+ * 즐겨찾기된 항목을 최우선으로, 그다음 기준 위치에 더 가까운 항목을 유지한다.
+ */
+export function deduplicateKakaoPlaces(kakaoPlaces, origin, favoriteKakaoIds = []) {
+  const favSet = new Set(favoriteKakaoIds || []);
+  const enriched = (kakaoPlaces || []).map((k, idx) => {
+    const lat = Number(k.lat);
+    const lng = Number(k.lng);
+    const distance =
+      origin && Number.isFinite(lat) && Number.isFinite(lng)
+        ? haversineMeters(origin.lat, origin.lng, lat, lng)
+        : Number(k.distance) || 0;
+    const roadKey = normalizeParkingAddress(k.roadAddress);
+    const lotKey = normalizeParkingAddress(k.address);
+    const nameKey = normalizeLotName(k.name);
+    return {
+      raw: k,
+      idx,
+      lat,
+      lng,
+      distance,
+      placeId: String(k.placeId || ''),
+      isFav: favSet.has(String(k.placeId || '')),
+      roadKey: /\d/.test(roadKey) ? roadKey : '',
+      lotKey: /\d/.test(lotKey) ? lotKey : '',
+      nameKey,
+    };
+  });
+
+  // 즐겨찾기 우선 → 거리순 → 원래 순서로 정렬해 대표 항목이 먼저 선택되도록 함
+  enriched.sort(
+    (a, b) => Number(b.isFav) - Number(a.isFav) || a.distance - b.distance || a.idx - b.idx,
+  );
+
+  const kept = [];
+  for (const cand of enriched) {
+    const isDup = kept.some((prev) => {
+      if (cand.placeId && prev.placeId && cand.placeId === prev.placeId) return true;
+      const dist =
+        Number.isFinite(cand.lat) &&
+        Number.isFinite(cand.lng) &&
+        Number.isFinite(prev.lat) &&
+        Number.isFinite(prev.lng)
+          ? haversineMeters(cand.lat, cand.lng, prev.lat, prev.lng)
+          : Infinity;
+
+      // 1) 도로명 주소가 같고 근접(150m 이내 또는 좌표 없음)
+      if (cand.roadKey && prev.roadKey && cand.roadKey === prev.roadKey && (dist <= 150 || !Number.isFinite(dist))) {
+        return true;
+      }
+      // 2) 지번 주소가 같고 근접(100m 이내)
+      if (cand.lotKey && prev.lotKey && cand.lotKey === prev.lotKey && dist <= 100) {
+        return true;
+      }
+      // 3) 정규화 이름이 같고 매우 근접(80m 이내)
+      if (cand.nameKey && cand.nameKey.length >= 3 && cand.nameKey === prev.nameKey && dist <= 80) {
+        return true;
+      }
+      return false;
+    });
+    if (!isDup) kept.push(cand);
+  }
+
+  return kept.map((item) => item.raw);
+}
+
+/**
+ * 공영주차장(공공데이터) + 카카오 PK6 민영주차장 병합 (중복 시 공영 우선 · 민영 같은 주소 중복 정리, 거리순 정렬).
  */
 export function mergeParkingResults(publicLots, kakaoPlaces, origin, { query = '', filter = 'all', favoritePublicIds = [], favoriteKakaoIds = [] } = {}) {
   const favPubSet = new Set(favoritePublicIds || []);
@@ -130,37 +211,37 @@ export function mergeParkingResults(publicLots, kakaoPlaces, origin, { query = '
       walkMin: walkingMinutes(distance),
       shortFees: estimateShortStayFees(lot),
       isFavorite: favPubSet.has(lot.id),
-      // 실시간 잔여 면수는 시영 실시간 대상(hasRealtime: true)에만 표시
+      // 실시간 잔여 면수는 실제 연동 숫자가 있을 때만 표시 (현재 앱은 총 면수·요금만 제공)
       realtimeAvailable: lot.hasRealtime ? lot.realtimeSampleAvailable ?? null : null,
     };
   });
 
-  const dedupedKakao = (kakaoPlaces || [])
-    .filter((k) => !isDuplicateWithPublic(k, publicLots))
-    .map((k) => {
-      const distance = origin && Number.isFinite(k.lat) && Number.isFinite(k.lng)
+  const nonPublicKakao = (kakaoPlaces || []).filter((k) => !isDuplicateWithPublic(k, publicLots));
+  const dedupedKakao = deduplicateKakaoPlaces(nonPublicKakao, origin, favoriteKakaoIds).map((k) => {
+    const distance =
+      origin && Number.isFinite(k.lat) && Number.isFinite(k.lng)
         ? haversineMeters(origin.lat, origin.lng, k.lat, k.lng)
         : Number(k.distance) || 0;
-      return {
-        id: `kakao:${k.placeId}`,
-        placeId: String(k.placeId),
-        placeUrl: String(k.placeUrl || ''),
-        name: String(k.name || ''),
-        category: '민영 (카카오맵)',
-        address: String(k.roadAddress || k.address || ''),
-        phone: String(k.phone || ''),
-        lat: Number(k.lat),
-        lng: Number(k.lng),
-        kind: 'kakao',
-        hasRealtime: false,
-        totalSpaces: null,
-        shortFees: [],
-        distance,
-        walkMin: walkingMinutes(distance),
-        isFavorite: favKakaoSet.has(String(k.placeId)),
-        sourceCode: '카카오맵 오픈 API (PK6 · 실시간 조회)',
-      };
-    });
+    return {
+      id: `kakao:${k.placeId}`,
+      placeId: String(k.placeId),
+      placeUrl: String(k.placeUrl || ''),
+      name: String(k.name || ''),
+      category: '민영',
+      address: String(k.roadAddress || k.address || ''),
+      phone: String(k.phone || ''),
+      lat: Number(k.lat),
+      lng: Number(k.lng),
+      kind: 'kakao',
+      hasRealtime: false,
+      totalSpaces: null,
+      shortFees: [],
+      distance,
+      walkMin: walkingMinutes(distance),
+      isFavorite: favKakaoSet.has(String(k.placeId)),
+      sourceCode: '카카오맵 오픈 API (PK6)',
+    };
+  });
 
   let merged = [...normalizedPublic, ...dedupedKakao];
 
@@ -191,6 +272,32 @@ export function parseHHMM(timeStr) {
   const min = Number(m[2]);
   if (h < 0 || h > 23 || min < 0 || min > 59) return null;
   return h * 60 + min;
+}
+
+/**
+ * 24시간제 하원 시간 직접 입력값("23:30", "2330", "9:05" 등)을 "HH:MM"으로 정규화한다.
+ * 유효하지 않으면 null을 반환한다.
+ */
+export function normalizePickupTimeInput(raw) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return null;
+  let h;
+  let min;
+  const colonMatch = cleaned.match(/^(\d{1,2})\s*[:：]\s*(\d{1,2})$/);
+  if (colonMatch) {
+    h = Number(colonMatch[1]);
+    min = Number(colonMatch[2]);
+  } else {
+    const digitsMatch = cleaned.match(/^(\d{3,4})$/);
+    if (!digitsMatch) return null;
+    const d = digitsMatch[1].padStart(4, '0');
+    h = Number(d.slice(0, 2));
+    min = Number(d.slice(2, 4));
+  }
+  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
 /**

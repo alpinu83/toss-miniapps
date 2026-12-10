@@ -9,9 +9,11 @@ import {
   calculateStayFee,
   estimateShortStayFees,
   isDuplicateWithPublic,
+  deduplicateKakaoPlaces,
   mergeParkingResults,
   evaluateCctvStatus,
   evaluateRoadsideZone,
+  normalizePickupTimeInput,
 } from '../src/parking-logic.js';
 import {
   KAKAO_SDK_TIMEOUT_MS,
@@ -26,6 +28,8 @@ import {
   searchLocationsViaProxy,
   searchLocationsKakao,
   describeKakaoStatus,
+  extractSeoulDistrict,
+  isAllowedSearchDistrict,
 } from '../src/kakao-places.js';
 import { createSearchInputController, bindSearchInputEvents } from '../src/search-input.js';
 import {
@@ -37,6 +41,7 @@ import {
   toggleFavoriteKakao,
 } from '../src/store.js';
 import {
+  isInsideDaechiSvgBounds,
   projectCoord,
   unprojectSvgPoint,
   createSvgViewport,
@@ -45,6 +50,8 @@ import {
   getSvgViewBox,
   getSvgCenterCoord,
   describeMapStatus,
+  renderDaechiSvgMarkup,
+  mountInteractiveMap,
 } from '../src/map-view.js';
 import {
   normalizePublicParkingRows,
@@ -708,4 +715,597 @@ test('Kakao SDK path reports exact reason codes (sdk-load-failed, services-unava
     if (prevDocument === undefined) delete globalThis.document;
     else globalThis.document = prevDocument;
   }
+});
+
+function createMiniElement(tag = 'div') {
+  const listeners = new Map();
+  const children = new Map();
+  const el = {
+    tagName: tag.toUpperCase(),
+    className: '',
+    hidden: false,
+    textContent: '',
+    _innerHTML: '',
+    dataset: {},
+    set innerHTML(val) {
+      this._innerHTML = String(val);
+    },
+    get innerHTML() {
+      return this._innerHTML;
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatch(type, event = {}) {
+      const evt = {
+        target: el,
+        preventDefault() {},
+        stopPropagation() {},
+        ...event,
+      };
+      for (const fn of listeners.get(type) || []) fn(evt);
+    },
+    setAttribute() {},
+    setPointerCapture() {},
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 340, height: 196 };
+    },
+    closest() {
+      return null;
+    },
+    querySelector(sel) {
+      if (!children.has(sel)) children.set(sel, createMiniElement());
+      return children.get(sel);
+    },
+  };
+  return el;
+}
+
+test('map-view setCenter calls setLevel before non-animated setCenter and ignores stale Kakao center_changed/idle during programmatic move', async () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+
+  const calls = [];
+  const mapEvents = new Map();
+  let kakaoCenter = { lat: 37.4981, lng: 127.0626 };
+  let kakaoLevel = 4;
+
+  const makeLatLng = (lat, lng) => ({
+    getLat: () => lat,
+    getLng: () => lng,
+  });
+
+  globalThis.window = {
+    kakao: {
+      maps: {
+        LatLng: function LatLng(lat, lng) {
+          return makeLatLng(lat, lng);
+        },
+        Map: function KakaoMap(_host, opts) {
+          kakaoCenter = { lat: opts.center.getLat(), lng: opts.center.getLng() };
+          kakaoLevel = opts.level;
+          return {
+            setDraggable() {},
+            setZoomable() {},
+            getLevel: () => kakaoLevel,
+            getCenter: () => makeLatLng(kakaoCenter.lat, kakaoCenter.lng),
+            setLevel(lv) {
+              calls.push(`setLevel:${lv}`);
+              kakaoLevel = lv;
+              // 일부 WebView에서 setLevel 직후 옛 중심으로 center_changed가 동기/비동기 발생해도 무시되어야 함
+              for (const fn of mapEvents.get('center_changed') || []) fn();
+            },
+            setCenter(pos) {
+              calls.push(`setCenter:${pos.getLat()},${pos.getLng()}`);
+              kakaoCenter = { lat: pos.getLat(), lng: pos.getLng() };
+              for (const fn of mapEvents.get('center_changed') || []) fn();
+              for (const fn of mapEvents.get('idle') || []) fn();
+            },
+            panTo() {
+              calls.push('panTo');
+            },
+            relayout() {
+              calls.push('relayout');
+            },
+          };
+        },
+        CustomOverlay: function CustomOverlay() {
+          return { setMap() {} };
+        },
+        Circle: function Circle() {
+          return { setMap() {} };
+        },
+        event: {
+          addListener(_map, name, fn) {
+            if (!mapEvents.has(name)) mapEvents.set(name, []);
+            mapEvents.get(name).push(fn);
+          },
+        },
+      },
+    },
+  };
+  globalThis.document = {
+    createElement: (tag) => createMiniElement(tag),
+  };
+
+  try {
+    const container = createMiniElement('div');
+    const emitted = [];
+    const ctrl = mountInteractiveMap(container, {
+      mode: 'picker',
+      origin: { lat: 37.4981, lng: 127.0626 },
+      apiKey: 'mock-key',
+      onCenterChange: (coord) => emitted.push(coord),
+    });
+
+    // Kakao SDK 로드 Promise 해결 대기
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(ctrl.getEngine(), 'kakao');
+
+    calls.length = 0;
+    emitted.length = 0;
+
+    // 검색 결과 선택 시뮬레이션: 대치역(37.49461, 127.06362)으로 이동
+    ctrl.setCenter(37.49461, 127.06362, { kakaoLevel: 3, svgZoom: 2.6 });
+
+    assert.equal(calls.includes('panTo'), false, 'setCenter must NOT call animated panTo');
+    assert.equal(calls[0], 'setLevel:3', 'setLevel must be called before setCenter');
+    assert.equal(calls[1], 'setCenter:37.49461,127.06362');
+    assert.deepEqual(emitted, [], 'onCenterChange must be ignored during programmatic move');
+    assert.deepEqual(ctrl.getCenter(), { lat: 37.49461, lng: 127.06362 });
+
+    // 60ms 후 relayout 타이머가 실행되어도 초기 좌표(37.4981)로 되돌아가면 안 됨
+    await new Promise((r) => setTimeout(r, 85));
+    assert.deepEqual(ctrl.getCenter(), { lat: 37.49461, lng: 127.06362 });
+    assert.deepEqual(emitted, [], 'relayout must not overwrite pickedCoord via onCenterChange');
+
+    // 사용자가 직접 드래그 시작(dragstart)하면 이후 center_changed는 정상 반영
+    for (const fn of mapEvents.get('dragstart') || []) fn();
+    kakaoCenter = { lat: 37.50123, lng: 127.05888 };
+    for (const fn of mapEvents.get('idle') || []) fn();
+    assert.deepEqual(emitted, [{ lat: 37.50123, lng: 127.05888 }]);
+
+    ctrl.destroy();
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});
+
+test('Toss WebView fallback SVG mode: search -> pick -> suppress ghost tap -> save updates origin & explore map', async () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+
+  // 토스 WebView에서 카카오 SDK 스크립트 로드 실패(sdk-load-failed) 상황 재현
+  globalThis.window = {};
+  globalThis.document = {
+    createElement: () => ({
+      async: false,
+      src: '',
+      onload: null,
+      onerror: null,
+      remove() {},
+    }),
+    head: {
+      appendChild(script) {
+        setTimeout(() => script.onerror?.(), 1);
+      },
+    },
+  };
+
+  try {
+    // 1) CCTV 100m 반경 원이 pointer-events="none"을 가져 지도 드래그·탭을 가로채지 않음
+    const svgMarkup = renderDaechiSvgMarkup({
+      origin: { lat: 37.4981, lng: 127.0626 },
+      cctvs: dataset.cctvs.slice(0, 3),
+      publicLots: dataset.publicLots.slice(0, 2),
+      roadsideZones: dataset.roadsideZones.slice(0, 1),
+    });
+    assert.match(svgMarkup, /pointer-events="none"/);
+    assert.equal(isInsideDaechiSvgBounds(37.4981, 127.0626), true);
+    assert.equal(isInsideDaechiSvgBounds(37.512, 127.06), false);
+
+    // 2) 중계 /api/search로 위치 검색
+    const searchRes = await searchLocationsKakao({
+      query: '한티역',
+      lat: 37.4981,
+      lng: 127.0626,
+      proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            status: 'ok',
+            items: [
+              {
+                placeId: '3001',
+                name: '한티역 수인분당선',
+                address: '서울 강남구 대치동 1007',
+                roadAddress: '서울 강남구 선릉로 228',
+                lat: 37.49621,
+                lng: 127.05291,
+              },
+            ],
+          };
+        },
+      }),
+    });
+    assert.equal(searchRes.status, 'ok');
+    const chosen = searchRes.items[0];
+
+    // 3) picker 지도 마운트 → SDK 실패 → SVG 예비 지도 전환
+    const pickerContainer = createMiniElement('div');
+    const pickerUpdates = [];
+    const picker = mountInteractiveMap(pickerContainer, {
+      mode: 'picker',
+      origin: { lat: 37.4981, lng: 127.0626 },
+      apiKey: 'blocked-in-webview',
+      onCenterChange: (c) => pickerUpdates.push(c),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(picker.getEngine(), 'svg');
+    assert.equal(picker.getFallbackReason(), 'sdk-load-failed');
+
+    // 4) 결과 선택: setCenter + suppressNextTap → 대치동 가장자리 좌표도 클램핑으로 덮어쓰지 않고 정확히 유지
+    picker.suppressNextTap(350);
+    picker.setCenter(chosen.lat, chosen.lng, { kakaoLevel: 3, svgZoom: 2.6 });
+    assert.deepEqual(picker.getCenter(), { lat: 37.49621, lng: 127.05291 });
+    assert.deepEqual(pickerUpdates, [], 'programmatic setCenter must not trigger stale onCenterChange');
+
+    // 직후 지도 위로 유령 탭(pointerdown -> pointerup)이 들어와도 suppressNextTap으로 무시됨
+    const svgHost = pickerContainer.querySelector('[data-svg-host]');
+    svgHost.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 50, clientY: 50, target: svgHost });
+    svgHost.dispatch('pointerup', { pointerId: 1, button: 0, clientX: 50, clientY: 50, target: svgHost });
+    assert.deepEqual(picker.getCenter(), { lat: 37.49621, lng: 127.05291 });
+
+    // ② 예비 SVG 모드에서도 결과 선택 직후 드래그 없이 "+" 클릭 시 좌표 유지
+    const fakeSvgZoomBtn = { dataset: { mapZoom: 'in' } };
+    pickerContainer.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-map-zoom]' ? fakeSvgZoomBtn : null) },
+    });
+    assert.deepEqual(picker.getCenter(), { lat: 37.49621, lng: 127.05291 });
+    assert.deepEqual(pickerUpdates, [], 'immediate "+" in fallback SVG mode must not emit stale onCenterChange');
+    picker.destroy();
+
+    // 5) ⑬ 24시간 직접 입력("23:30") 정규화 + 저장 → 첫 화면 거리 재계산 + 단속 지도 기준 위치 변경 확인
+    const normalizedDirectTime = normalizePickupTimeInput('23:30');
+    assert.equal(normalizedDirectTime, '23:30');
+    const beforeState = createInitialState(dataset.hubs[0]);
+    const beforeLots = mergeParkingResults(dataset.publicLots, [], beforeState.myAcademy);
+    const savedState = setMyAcademy(beforeState, {
+      name: '',
+      lat: chosen.lat,
+      lng: chosen.lng,
+      pickupTime: normalizedDirectTime,
+    });
+    assert.equal(savedState.myAcademy.configured, true);
+    assert.equal(savedState.myAcademy.lat, 37.49621);
+    assert.equal(savedState.myAcademy.lng, 127.05291);
+    assert.equal(savedState.myAcademy.pickupTime, '23:30');
+
+    const afterLots = mergeParkingResults(dataset.publicLots, [], savedState.myAcademy);
+    assert.notEqual(
+      beforeLots[0].distance,
+      afterLots[0].distance,
+      'first screen parking distances must recalculate after saving picked location',
+    );
+
+    // 단속 지도 탭도 저장된 새 좌표 기준으로 마운트됨
+    const exploreContainer = createMiniElement('div');
+    const explore = mountInteractiveMap(exploreContainer, {
+      mode: 'explore',
+      origin: savedState.myAcademy,
+      apiKey: 'blocked-in-webview',
+    });
+    assert.deepEqual(explore.getCenter(), { lat: 37.49621, lng: 127.05291 });
+    explore.destroy();
+
+    // 6) 시트 구조 검증: 고정 하단 저장 버튼(#saveAcademyBtn) 및 시트 위쪽 좌표 표시 바(#pickerCoordBar) 존재
+    const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+    const cssText = fs.readFileSync(path.join(appRoot, 'src/style.css'), 'utf8');
+    assert.match(mainText, /id="pickerCoordBar"/);
+    assert.match(mainText, /id="saveAcademyBtn"/);
+    assert.match(mainText, /class="sheet-footer"/);
+    assert.match(cssText, /\.sheet\.sheet-picker/);
+    assert.match(cssText, /\.sheet-footer/);
+    assert.ok(
+      mainText.indexOf('id="pickerCoordBar"') < mainText.indexOf('id="academyPickerMap"'),
+      'pickerCoordBar must appear above the picker map near the top of the sheet',
+    );
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});
+
+test('①② Kakao zoom Lv.4->Lv.3 keeps overlays attached and immediate "+" after picking result preserves exact coordinate', async () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+
+  const mapEvents = new Map();
+  const createdOverlays = [];
+  let kakaoCenter = { lat: 37.4981, lng: 127.0626 };
+  let kakaoLevel = 4;
+
+  const makeLatLng = (lat, lng) => ({
+    getLat: () => lat,
+    getLng: () => lng,
+  });
+
+  globalThis.window = {
+    kakao: {
+      maps: {
+        LatLng: function LatLng(lat, lng) {
+          return makeLatLng(lat, lng);
+        },
+        Map: function KakaoMap(_host, opts) {
+          kakaoCenter = { lat: opts.center.getLat(), lng: opts.center.getLng() };
+          kakaoLevel = opts.level;
+          const mapInst = {
+            setDraggable() {},
+            setZoomable() {},
+            getLevel: () => kakaoLevel,
+            getCenter: () => makeLatLng(kakaoCenter.lat, kakaoCenter.lng),
+            getBounds: () => ({
+              getSouthWest: () => makeLatLng(kakaoCenter.lat - 0.002, kakaoCenter.lng - 0.002),
+              getNorthEast: () => makeLatLng(kakaoCenter.lat + 0.002, kakaoCenter.lng + 0.002),
+            }),
+            setLevel(lv) {
+              kakaoLevel = lv;
+              // 확대 시 일시적으로 직전 좌표 center_changed 및 zoom_changed가 들어와도 좌표가 되돌아가면 안 됨
+              for (const fn of mapEvents.get('zoom_changed') || []) fn();
+              for (const fn of mapEvents.get('center_changed') || []) fn();
+              for (const fn of mapEvents.get('idle') || []) fn();
+            },
+            setCenter(pos) {
+              kakaoCenter = { lat: pos.getLat(), lng: pos.getLng() };
+              for (const fn of mapEvents.get('center_changed') || []) fn();
+            },
+            relayout() {},
+          };
+          return mapInst;
+        },
+        CustomOverlay: function CustomOverlay() {
+          let boundMap = null;
+          const ov = {
+            setMap(m) {
+              boundMap = m;
+            },
+            getMap() {
+              return boundMap;
+            },
+          };
+          createdOverlays.push(ov);
+          return ov;
+        },
+        Circle: function Circle() {
+          let boundMap = null;
+          return {
+            setMap(m) {
+              boundMap = m;
+            },
+            getMap() {
+              return boundMap;
+            },
+          };
+        },
+        event: {
+          addListener(_map, name, fn) {
+            if (!mapEvents.has(name)) mapEvents.set(name, []);
+            mapEvents.get(name).push(fn);
+          },
+        },
+      },
+    },
+  };
+  globalThis.document = {
+    createElement: (tag) => createMiniElement(tag),
+  };
+
+  try {
+    const container = createMiniElement('div');
+    const emitted = [];
+    const ctrl = mountInteractiveMap(container, {
+      mode: 'picker',
+      origin: { lat: 37.4981, lng: 127.0626 },
+      publicLots: dataset.publicLots.slice(0, 3),
+      cctvs: dataset.cctvs.slice(0, 5),
+      roadsideZones: dataset.roadsideZones.slice(0, 2),
+      initialKakaoLevel: 4,
+      apiKey: 'mock-key',
+      onCenterChange: (coord) => emitted.push(coord),
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(ctrl.getEngine(), 'kakao');
+    assert.ok(createdOverlays.length >= 10, 'CCTV, public lots, and roadside overlays must be created');
+
+    // 피클 재현 순서: 은마상가 → 아이엘이 → 도곡로 450 선택 직후 지도 드래그 없이 바로 "+" 클릭
+    ctrl.setCenter(37.4953, 127.06363, { kakaoLevel: 4, svgZoom: 2.0 });
+    ctrl.setCenter(37.49864, 127.06144, { kakaoLevel: 4, svgZoom: 2.0 });
+    ctrl.setCenter(37.49817, 127.05975, { kakaoLevel: 4, svgZoom: 2.0 });
+    emitted.length = 0;
+
+    // "+" 버튼 클릭 시뮬레이션 (Lv.4 -> Lv.3)
+    const fakeZoomBtn = { dataset: { mapZoom: 'in' } };
+    container.dispatch('click', {
+      target: {
+        closest: (sel) => (sel === '[data-map-zoom]' ? fakeZoomBtn : null),
+      },
+    });
+
+    assert.equal(kakaoLevel, 3, 'zoom in button must move Lv.4 -> Lv.3');
+    assert.deepEqual(
+      ctrl.getCenter(),
+      { lat: 37.49817, lng: 127.05975 },
+      'clicking + right after picking search result must NOT revert to previous coordinate',
+    );
+    assert.deepEqual(emitted, [], 'clicking + without dragging must not emit stale onCenterChange');
+    assert.ok(
+      createdOverlays.every((ov) => ov.getMap() !== null),
+      'all Kakao overlays must remain attached after zooming Lv.4 -> Lv.3',
+    );
+
+    ctrl.destroy();
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});
+
+test('⑩ location search filters out Songpa-gu and keeps only Gangnam-gu / Seocho-gu (Gangnam first)', async () => {
+  assert.equal(extractSeoulDistrict({ roadAddress: '서울 강남구 도곡로 450' }), '강남구');
+  assert.equal(extractSeoulDistrict({ roadAddress: '서울 송파구 도곡로 450' }), '송파구');
+  assert.equal(isAllowedSearchDistrict({ roadAddress: '서울 강남구 도곡로 450' }), true);
+  assert.equal(isAllowedSearchDistrict({ roadAddress: '서울 서초구 강남대로 200' }), true);
+  assert.equal(isAllowedSearchDistrict({ roadAddress: '서울 송파구 도곡로 450' }), false);
+
+  const res = await searchLocationsViaProxy({
+    query: '도곡로 450',
+    lat: 37.4981,
+    lng: 127.0626,
+    proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          status: 'ok',
+          items: [
+            { placeId: 's1', name: '잠실애플트리', roadAddress: '서울 송파구 도곡로 450', lat: 37.501, lng: 127.081 },
+            { placeId: 'sc1', name: '서초지점', roadAddress: '서울 서초구 도곡로 10', lat: 37.488, lng: 127.031 },
+            { placeId: 'g1', name: '씨엔에이논술 대치본원', roadAddress: '서울 강남구 도곡로 450', lat: 37.49817, lng: 127.05975 },
+          ],
+        };
+      },
+    }),
+  });
+
+  assert.equal(res.status, 'ok');
+  assert.deepEqual(
+    res.items.map((x) => x.placeId),
+    ['g1', 'sc1'],
+    'Songpa-gu must be excluded and Gangnam-gu ordered before Seocho-gu',
+  );
+});
+
+test('⑪ deduplicates private Kakao PK6 parking lots sharing the same address (GN바디닥터빌딩, SETEC)', () => {
+  const origin = { lat: 37.4981, lng: 127.0626 };
+  const rawKakao = [
+    {
+      placeId: 'gn1',
+      name: 'GN바디닥터빌딩 주차장',
+      roadAddress: '서울 강남구 영동대로 217',
+      address: '서울 강남구 대치동 995',
+      lat: 37.4979,
+      lng: 127.065,
+      placeUrl: 'https://place.map.kakao.com/gn1',
+    },
+    {
+      placeId: 'gn2',
+      name: '아마노 GN바디닥터빌딩 주차장',
+      roadAddress: '서울 강남구 영동대로 217',
+      address: '서울 강남구 대치동 995',
+      lat: 37.49795,
+      lng: 127.06505,
+      placeUrl: 'https://place.map.kakao.com/gn2',
+    },
+    {
+      placeId: 'setec1',
+      name: '세텍전시장 전용주차장',
+      roadAddress: '서울 강남구 남부순환로 지하 3104',
+      address: '서울 강남구 대치동 514',
+      lat: 37.4959,
+      lng: 127.0722,
+      placeUrl: 'https://place.map.kakao.com/setec1',
+    },
+    {
+      placeId: 'setec2',
+      name: 'SETEC 주차장',
+      roadAddress: '서울 강남구 남부순환로 3104',
+      address: '서울 강남구 대치동 514',
+      lat: 37.49595,
+      lng: 127.07225,
+      placeUrl: 'https://place.map.kakao.com/setec2',
+    },
+    {
+      placeId: 'other1',
+      name: '대치타워 주차장',
+      roadAddress: '서울 강남구 삼성로 230',
+      address: '서울 강남구 대치동 989-1',
+      lat: 37.4985,
+      lng: 127.0621,
+      placeUrl: 'https://place.map.kakao.com/other1',
+    },
+  ];
+
+  const deduped = deduplicateKakaoPlaces(rawKakao, origin, []);
+  assert.equal(deduped.length, 3, 'same-address private duplicates must collapse to 1 each while distinct lot stays');
+
+  // 즐겨찾기된 항목이 있으면 중복 중 즐겨찾기 항목을 우선 보존
+  const dedupedFav = deduplicateKakaoPlaces(rawKakao, origin, ['gn2']);
+  assert.equal(dedupedFav.some((x) => x.placeId === 'gn2'), true);
+  assert.equal(dedupedFav.some((x) => x.placeId === 'gn1'), false);
+});
+
+test('⑬ 24-hour pickup time normalizer handles direct typing (23:30, 2330, 9:05) and rejects invalid input', () => {
+  assert.equal(normalizePickupTimeInput('23:30'), '23:30');
+  assert.equal(normalizePickupTimeInput('2330'), '23:30');
+  assert.equal(normalizePickupTimeInput('9:05'), '09:05');
+  assert.equal(normalizePickupTimeInput('00:00'), '00:00');
+  assert.equal(normalizePickupTimeInput('18:45'), '18:45');
+  assert.equal(normalizePickupTimeInput('24:00'), null);
+  assert.equal(normalizePickupTimeInput('23:60'), null);
+  assert.equal(normalizePickupTimeInput('abc'), null);
+  assert.equal(normalizePickupTimeInput(''), null);
+});
+
+test('③④⑤⑥⑦⑧⑨⑫⑭ UI compliance: 기준 위치, keep-all, zoom badge top-left, pick cancel, detail close, warning reactivity, raw data intact', () => {
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  const mapText = fs.readFileSync(path.join(appRoot, 'src/map-view.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(appRoot, 'src/style.css'), 'utf8');
+
+  // ④ "내 위치" 완전 제거 및 "기준 위치" 통일
+  assert.doesNotMatch(mainText, /내 위치/);
+  assert.doesNotMatch(mapText, /내 위치/);
+  assert.match(mapText, /기준 위치로 이동/);
+  assert.match(mainText, /기준 위치 거리/);
+
+  // ⑤ 기준 위치 카드 keep-all & 버튼 줄 분리
+  assert.match(cssText, /\.origin-bar\s*\{[^}]*flex-direction:\s*column/s);
+  assert.match(cssText, /\.origin-title\s*\{[^}]*word-break:\s*keep-all/s);
+
+  // ⑦ 위치 찍기 취소 버튼 & "여기로 정하기" 중복 제거
+  assert.match(mainText, /id="cancelMapPickBtn"/);
+  assert.doesNotMatch(mainText, /여기로 정하기/);
+  assert.match(mainText, /이 위치로 저장/);
+
+  // ⑧ 확대 배지 좌상단 이동 (하단 카카오 로고·축척 보호)
+  assert.match(cssText, /\.map-zoom-badge\s*\{[^}]*top:\s*10px;[^}]*left:\s*10px;/s);
+  assert.doesNotMatch(cssText, /\.map-zoom-badge\s*\{[^}]*bottom:\s*10px;/s);
+
+  // ⑨ 민영 상세 닫기 버튼 & 라벨/본문 블록 분리
+  assert.match(mainText, /class="detail-note-title"/);
+  assert.match(mainText, /class="sheet-title-row"/);
+
+  // ③⑥ "시영 실시간 (2곳)" 및 "민영 (카카오맵 실시간)" 제거
+  assert.doesNotMatch(mainText, /시영 실시간 \(2곳\)/);
+  assert.doesNotMatch(mainText, /민영 \(카카오맵 실시간\)/);
+
+  // ⑫ 즐겨찾기 필터 0곳 안내 & 전체 보기 버튼
+  assert.match(mainText, /즐겨찾기 필터가 켜져 있어요/);
+
+  // 단속 경고 탭 하원 시간 연동 현황 카드
+  assert.match(mainText, /id="warningTimeStatusCard"/);
+
+  // ⑭ 공공데이터 원자료 그대로 유지 (수정 금지)
+  assert.ok(dataset.cctvs.some((c) => c.location.includes('은마아프트 북문앞')));
+  assert.ok(dataset.cctvs.some((c) => c.location.includes('대치레미안하이스턴')));
 });
