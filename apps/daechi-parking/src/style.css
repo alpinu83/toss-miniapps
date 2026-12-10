@@ -130,6 +130,50 @@ body {
   gap: 8px;
   margin-bottom: 10px;
 }
+.card-head-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.help-toggle-btn {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #f2f4f6;
+  color: var(--sub);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+}
+.help-toggle-btn.on {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+.help-toggle-btn.has-alert::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--red);
+  border: 1.5px solid #fff;
+}
+.search-help-panel[hidden] {
+  display: none !important;
+}
 .card h2 {
   margin: 0;
   font-size: 17px;
@@ -157,6 +201,7 @@ body {
 }
 .origin-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
 }
@@ -340,6 +385,84 @@ select:focus {
   background: var(--amber-weak);
   color: #b45309;
 }
+.badge.free-highlight {
+  background: #059669;
+  color: #fff;
+  font-weight: 700;
+}
+.badge.method-self {
+  background: #ecfdf5;
+  color: #047857;
+}
+.badge.method-mech {
+  background: #fff7ed;
+  color: #c2410c;
+}
+.badge.method-unknown {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.lot-fee-line {
+  margin: 7px 0 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #eef0f3;
+  font-size: 13px;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  line-height: 1.4;
+}
+.lot-fee-line strong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.lot-fee-label {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--blue-dark);
+  background: var(--blue-weak);
+  padding: 1px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.lot-fee-line.is-kakao {
+  justify-content: space-between;
+  background: #fefce8;
+  border-color: #fef08a;
+}
+.lot-fee-kakao-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #854d0e;
+}
+.kakao-fee-btn {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.detail-fee-line {
+  margin: 0 0 8px;
+}
+.inactive-zones-details {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.inactive-zones-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sub);
+  padding: 4px 0;
+  user-select: none;
+}
 
 .short-fees {
   display: grid;
@@ -500,6 +623,9 @@ select:focus {
 .map-shell.is-picker .map-canvas-wrap {
   height: 196px;
 }
+.map-shell.is-parking .map-canvas-wrap {
+  height: 240px;
+}
 .map-kakao-host[hidden],
 .map-svg-host[hidden],
 .map-crosshair[hidden],
@@ -658,6 +784,10 @@ select:focus {
 .kmap-pin.pin-parking-rt {
   background: #1b64da;
 }
+.kmap-pin.pin-parking-private {
+  background: #eab308;
+  color: #191f28;
+}
 .kmap-pin.pin-cctv-24 {
   background: #e11d48;
   width: 22px;
@@ -681,6 +811,13 @@ select:focus {
   border-radius: 6px;
   width: 22px;
   height: 22px;
+  font-size: 10px;
+}
+.kmap-pin.pin-roadside-off {
+  background: #94a3b8;
+  border-radius: 6px;
+  width: 20px;
+  height: 20px;
   font-size: 10px;
 }
 .kmap-origin-dot {
@@ -892,6 +1029,9 @@ select:focus {
 }
 .dot.blue {
   background: var(--blue);
+}
+.dot.kakao {
+  background: #eab308;
 }
 .dot.red {
   background: var(--red);
