@@ -19,7 +19,12 @@ import {
   evaluateCctvStatus,
   evaluateRoadsideZone,
 } from './parking-logic.js';
-import { hasKakaoKey, searchPrivateParkingKakao } from './kakao-places.js';
+import {
+  hasKakaoSource,
+  searchPrivateParkingKakao,
+  describeKakaoStatus,
+} from './kakao-places.js';
+import { createSearchInputController, bindSearchInputEvents } from './search-input.js';
 import {
   STORAGE_KEY,
   createInitialState,
@@ -49,8 +54,10 @@ let selectedPin = null; // { kind, id }
 let sheetOpen = false;
 
 // 카카오 PK6 민영 주차장 검색 결과는 정책상 세션 메모리에만 유지 (스토리지 저장 금지)
-let kakaoStatus = hasKakaoKey() ? 'idle' : 'no-key';
+let kakaoStatus = hasKakaoSource() ? 'idle' : 'no-key';
+let kakaoReason = hasKakaoSource() ? '' : 'no-key';
 let kakaoLivePlaces = [];
+let kakaoRequestSeq = 0;
 
 function persist() {
   saveJSON(STORAGE_KEY, state);
@@ -92,19 +99,33 @@ function switchTab(nextTab, allowAd = false) {
   }
 }
 
+function syncParkingViewOrRender() {
+  if (tab === 'parking' && document.getElementById('parkingResultsCard')) {
+    updateParkingDynamicSections();
+  } else {
+    render();
+  }
+}
+
 async function refreshKakaoPrivateLots() {
-  if (!hasKakaoKey()) {
+  if (!hasKakaoSource()) {
     kakaoStatus = 'no-key';
+    kakaoReason = 'no-key';
     kakaoLivePlaces = [];
+    syncParkingViewOrRender();
     return;
   }
+  const seq = ++kakaoRequestSeq;
   const origin = getOrigin();
   kakaoStatus = 'loading';
-  render();
+  kakaoReason = '';
+  syncParkingViewOrRender();
   const res = await searchPrivateParkingKakao({ lat: origin.lat, lng: origin.lng, radius: 500 });
+  if (seq !== kakaoRequestSeq) return;
   kakaoStatus = res.status;
+  kakaoReason = res.reason || '';
   kakaoLivePlaces = res.items || [];
-  render();
+  syncParkingViewOrRender();
 }
 
 function closeSheet() {
@@ -281,7 +302,7 @@ function openLotDetailSheet(lot) {
       }
       persist();
       closeSheet();
-      render();
+      syncParkingViewOrRender();
     });
   }
 }
@@ -303,7 +324,7 @@ function openShortcutGuideSheet() {
 
 function getMergedLots() {
   const origin = getOrigin();
-  const visibleKakao = hasKakaoKey() ? kakaoLivePlaces : [];
+  const visibleKakao = hasKakaoSource() ? kakaoLivePlaces : [];
   return mergeParkingResults(PUBLIC_LOTS, visibleKakao, origin, {
     query: searchQuery,
     filter,
@@ -331,12 +352,29 @@ function renderOriginBanner() {
   `;
 }
 
-function renderParkingTab() {
-  const origin = getOrigin();
-  const lots = getMergedLots();
-  const kakaoKeyExists = hasKakaoKey();
-  const kakaoShownCount = lots.filter((x) => x.kind === 'kakao').length;
+function renderKakaoStatusBanner(kakaoShownCount) {
+  const info = describeKakaoStatus({
+    status: kakaoStatus,
+    reason: kakaoReason,
+    totalFetched: kakaoLivePlaces.length,
+    shownCount: kakaoShownCount,
+  });
+  const codeBadge = info.code ? ` <code class="status-code">${escapeHtml(info.code)}</code>` : '';
+  const retryBtn = info.showRetry
+    ? `<button type="button" class="btn tonal sm" id="retryKakaoBtn" data-retry-kakao="1">다시 시도</button>`
+    : '';
+  return `
+    <div class="disclaimer kakao-status ${escapeHtml(info.tone)}" role="${info.tone === 'error' ? 'alert' : 'status'}" aria-live="polite">
+      <div class="kakao-status-body">
+        <p class="kakao-status-title">${escapeHtml(info.text)}${codeBadge}</p>
+        <p class="kakao-status-detail">${escapeHtml(info.detail)}</p>
+      </div>
+      ${retryBtn}
+    </div>
+  `;
+}
 
+function renderParkingResultsInner(lots) {
   const rows = lots
     .map((lot) => {
       const isKakao = lot.kind === 'kakao';
@@ -404,6 +442,41 @@ function renderParkingTab() {
       </div>`
     : '';
 
+  return `
+    ${lots.length ? `<ul class="list">${rows}</ul>` : '<p class="empty">조건에 맞는 주차장이 없어요.</p>'}
+    ${savedOnlyKakaoHtml}
+  `;
+}
+
+function updateParkingDynamicSections() {
+  const lots = getMergedLots();
+  const kakaoShownCount = lots.filter((x) => x.kind === 'kakao').length;
+
+  const badgeEl = document.getElementById('parkingCountBadge');
+  if (badgeEl) badgeEl.textContent = `${lots.length}곳`;
+
+  const statusEl = document.getElementById('kakaoStatusBox');
+  if (statusEl) statusEl.innerHTML = renderKakaoStatusBanner(kakaoShownCount);
+
+  const resultsEl = document.getElementById('parkingResultsCard');
+  if (resultsEl) resultsEl.innerHTML = renderParkingResultsInner(lots);
+
+  const filterRow = document.getElementById('parkingFilterRow');
+  if (filterRow) {
+    filterRow.querySelectorAll('[data-filter]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.filter === filter);
+      if (btn.dataset.filter === 'favorite') {
+        btn.textContent = `★ 즐겨찾기 (${state.favoritePublicIds.length + state.favoriteKakaoPlaces.length})`;
+      }
+    });
+  }
+}
+
+function renderParkingTab() {
+  const origin = getOrigin();
+  const lots = getMergedLots();
+  const kakaoShownCount = lots.filter((x) => x.kind === 'kakao').length;
+
   const roadsideRows = ROADSIDE_ZONES.map((z) => {
     const dist = haversineMeters(origin.lat, origin.lng, z.lat, z.lng);
     const evalRes = evaluateRoadsideZone(z, origin.pickupTime);
@@ -429,10 +502,10 @@ function renderParkingTab() {
     <section class="card">
       <div class="card-head">
         <h2>학원가 합법 주차장 검색</h2>
-        <span class="badge">${lots.length}곳</span>
+        <span class="badge" id="parkingCountBadge">${lots.length}곳</span>
       </div>
-      <input id="searchInput" type="search" value="${escapeHtml(searchQuery)}" placeholder="주차장 이름, 도로명, 대치동 지번 검색" aria-label="주차장 검색" />
-      <div class="seg-row" role="group" aria-label="주차장 필터">
+      <input id="searchInput" type="search" value="${escapeHtml(searchQuery)}" placeholder="주차장 이름, 도로명, 대치동 지번 검색" aria-label="주차장 검색" autocomplete="off" />
+      <div class="seg-row" id="parkingFilterRow" role="group" aria-label="주차장 필터">
         <button class="pill soft ${filter === 'all' ? 'on' : ''}" data-filter="all">전체</button>
         <button class="pill soft ${filter === 'realtime' ? 'on' : ''}" data-filter="realtime">시영 실시간 (2곳)</button>
         <button class="pill soft ${filter === 'public' ? 'on' : ''}" data-filter="public">공영만</button>
@@ -441,16 +514,11 @@ function renderParkingTab() {
       <p class="disclaimer">
         시영 실시간 잔여 대수(OA-21709)는 대치동 <strong>학여울역 공영주차장(180면)·영동6교밑 공영주차장(39면)</strong> 2곳만 제공돼요. 나머지 공영주차장은 총 면수와 짧은 주차 요금을 표시해요.
       </p>
-      ${
-        kakaoKeyExists
-          ? `<p class="disclaimer">장소 검색: 카카오맵 오픈 API (반경 500m 민영 PK6 ${kakaoStatus === 'loading' ? '조회 중…' : `${kakaoShownCount}곳 표시`} · 공영과 중복 시 공공데이터 우선)</p>`
-          : ''
-      }
+      <div id="kakaoStatusBox">${renderKakaoStatusBanner(kakaoShownCount)}</div>
     </section>
 
-    <section class="card" aria-label="주차장 검색 결과">
-      ${lots.length ? `<ul class="list">${rows}</ul>` : '<p class="empty">조건에 맞는 주차장이 없어요.</p>'}
-      ${savedOnlyKakaoHtml}
+    <section class="card" id="parkingResultsCard" aria-label="주차장 검색 결과">
+      ${renderParkingResultsInner(lots)}
     </section>
 
     <section class="card" aria-label="길가 주차 허용 구역">
@@ -673,9 +741,6 @@ function renderWarningTab() {
 }
 
 function render() {
-  const activeId = document.activeElement?.id;
-  const selStart = document.activeElement?.selectionStart;
-
   view.innerHTML = `
     <header class="top">
       <span class="top-badge">서울 강남구 대치동 · 합법 주차 & 단속 예방</span>
@@ -703,14 +768,16 @@ function render() {
     </footer>
   `;
 
-  if (activeId === 'searchInput') {
-    const el = document.getElementById(activeId);
-    if (el) {
-      el.focus();
-      if (typeof selStart === 'number') el.setSelectionRange(selStart, selStart);
-    }
-  }
+  searchController.reset(searchQuery);
   syncBackHandler();
+}
+
+function updateWarningTabAdBadge() {
+  const warningTab = view.querySelector('[data-tab="warning"]');
+  if (!warningTab) return;
+  const showAd = tab !== 'warning' && interstitialReady();
+  warningTab.dataset.ad = showAd ? '1' : '0';
+  warningTab.innerHTML = `${showAd ? '<span class="ad-badge">AD</span>' : ''}단속 경고`;
 }
 
 view.addEventListener('click', (e) => {
@@ -738,9 +805,14 @@ view.addEventListener('click', (e) => {
     persist();
     return render();
   }
+  if (btn.dataset.retryKakao === '1') {
+    refreshKakaoPrivateLots();
+    return;
+  }
   if (btn.dataset.filter) {
     filter = btn.dataset.filter;
-    return render();
+    syncParkingViewOrRender();
+    return;
   }
   if (btn.dataset.layer) {
     mapLayers = { ...mapLayers, [btn.dataset.layer]: !mapLayers[btn.dataset.layer] };
@@ -760,12 +832,14 @@ view.addEventListener('click', (e) => {
       state = toggleFavoritePublic(state, lot.id);
     }
     persist();
-    return render();
+    syncParkingViewOrRender();
+    return;
   }
   if (btn.dataset.removeKakaoFav) {
     state = toggleFavoriteKakao(state, { placeId: btn.dataset.removeKakaoFav, placeUrl: '' });
     persist();
-    return render();
+    syncParkingViewOrRender();
+    return;
   }
 });
 
@@ -777,12 +851,15 @@ view.addEventListener('keydown', (e) => {
   pinEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 });
 
-view.addEventListener('input', (e) => {
-  if (e.target.id === 'searchInput') {
-    searchQuery = e.target.value;
-    render();
-  }
+const searchController = createSearchInputController({
+  debounceMs: 150,
+  onQueryChange: (nextQuery) => {
+    searchQuery = nextQuery;
+    syncParkingViewOrRender();
+  },
 });
+
+bindSearchInputEvents(view, 'searchInput', searchController);
 
 async function init() {
   state = normalizeState(await loadJSON(STORAGE_KEY, null), HUBS[0]);
@@ -790,7 +867,7 @@ async function init() {
   const initialTab = params.get('tab');
   if (['parking', 'map', 'warning'].includes(initialTab)) tab = initialTab;
 
-  onInterstitialChange(() => render());
+  onInterstitialChange(() => updateWarningTabAdBadge());
   render();
 
   const detailId = params.get('detail');

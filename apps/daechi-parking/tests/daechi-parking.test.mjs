@@ -13,7 +13,19 @@ import {
   evaluateCctvStatus,
   evaluateRoadsideZone,
 } from '../src/parking-logic.js';
-import { getKakaoJsKey, hasKakaoKey, searchPrivateParkingKakao } from '../src/kakao-places.js';
+import {
+  KAKAO_SDK_TIMEOUT_MS,
+  KAKAO_PROXY_TIMEOUT_MS,
+  getKakaoJsKey,
+  hasKakaoKey,
+  getKakaoProxyUrl,
+  hasKakaoProxy,
+  hasKakaoSource,
+  fetchPrivateParkingViaProxy,
+  searchPrivateParkingKakao,
+  describeKakaoStatus,
+} from '../src/kakao-places.js';
+import { createSearchInputController, bindSearchInputEvents } from '../src/search-input.js';
 import {
   createInitialState,
   normalizeState,
@@ -269,4 +281,291 @@ test('policy & compliance checks: required disclosures, no forbidden features, n
 
   // Official Gangnam parking SMS alert URL must be the verified endpoint
   assert.equal(dataset.alertService.url, 'https://www.gangnam.go.kr/parkingsms/re_new/');
+});
+
+test('Hangul IME composition holds off updates until compositionend and preserves search input DOM', () => {
+  const updates = [];
+  const listeners = new Map();
+  const fakeContainer = {
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+    dispatch(type, event) {
+      const fn = listeners.get(type);
+      if (fn) fn(event);
+    },
+  };
+
+  let scheduled = [];
+  let nextTimerId = 1;
+  const controller = createSearchInputController({
+    debounceMs: 150,
+    onQueryChange: (q) => updates.push(q),
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      scheduled.push({ id, fn, ms, cancelled: false });
+      return id;
+    },
+    clearTimer: (id) => {
+      const found = scheduled.find((t) => t.id === id);
+      if (found) found.cancelled = true;
+    },
+  });
+
+  const detach = bindSearchInputEvents(fakeContainer, 'searchInput', controller);
+  const inputNode = { id: 'searchInput', value: '' };
+
+  // "카카오" 한글 조합 이벤트 시뮬레이션
+  fakeContainer.dispatch('compositionstart', { target: inputNode });
+  assert.equal(controller.isComposing(), true);
+
+  for (const partial of ['ㅋ', '카', '칵', '카카', '카카ㅇ', '카카오']) {
+    inputNode.value = partial;
+    fakeContainer.dispatch('input', { target: inputNode, isComposing: true });
+  }
+  // 조합 중에는 결과 목록 갱신이 전혀 실행되지 않아야 함
+  assert.deepEqual(updates, []);
+  assert.equal(scheduled.filter((t) => !t.cancelled).length, 0);
+
+  // 조합 완료 시 최종 문자열("카카오")로 1회만 갱신
+  inputNode.value = '카카오';
+  fakeContainer.dispatch('compositionend', { target: inputNode });
+  assert.equal(controller.isComposing(), false);
+  assert.deepEqual(updates, ['카카오']);
+
+  // 일부 모바일 WebView가 compositionend 직후 동일 값으로 중복 input을 발생시켜도 중복 갱신 없음
+  fakeContainer.dispatch('input', { target: inputNode, isComposing: false });
+  for (const t of scheduled.filter((x) => !x.cancelled)) t.fn();
+  assert.deepEqual(updates, ['카카오']);
+
+  // 일반 비조합 입력은 150ms 디바운스 후 마지막 값으로 1회 갱신
+  scheduled = [];
+  inputNode.value = '대';
+  fakeContainer.dispatch('input', { target: inputNode, isComposing: false });
+  inputNode.value = '대치';
+  fakeContainer.dispatch('input', { target: inputNode, isComposing: false });
+  const activeTimers = scheduled.filter((t) => !t.cancelled);
+  assert.equal(activeTimers.length, 1);
+  assert.equal(activeTimers[0].ms, 150);
+  activeTimers[0].fn();
+  assert.deepEqual(updates, ['카카오', '대치']);
+
+  detach();
+
+  // main.js 구조 검증: 검색 입력 시 view.innerHTML을 다시 그리지 않고 부분 갱신 함수 사용
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(mainText, /bindSearchInputEvents\(view,\s*'searchInput',\s*searchController\)/);
+  assert.match(mainText, /updateParkingDynamicSections/);
+  assert.doesNotMatch(mainText, /view\.addEventListener\('input'/);
+});
+
+test('Kakao status descriptions distinguish loading, error with reason code + retry, empty, and ok', () => {
+  assert.equal(KAKAO_SDK_TIMEOUT_MS, 15000);
+  assert.equal(KAKAO_PROXY_TIMEOUT_MS, 15000);
+
+  const loading = describeKakaoStatus({ status: 'loading' });
+  assert.match(loading.text, /불러오는 중/);
+  assert.equal(loading.showRetry, false);
+
+  for (const code of ['sdk-timeout', 'sdk-load-failed', 'services-unavailable', 'api-error', 'proxy-timeout']) {
+    const failed = describeKakaoStatus({ status: 'error', reason: code });
+    assert.equal(failed.tone, 'error');
+    assert.match(failed.text, /실패/);
+    assert.doesNotMatch(failed.text, /0곳 표시/);
+    assert.equal(failed.code, code);
+    assert.equal(failed.showRetry, true);
+  }
+
+  const noKey = describeKakaoStatus({ status: 'no-key', reason: 'no-key' });
+  assert.equal(noKey.code, 'no-key');
+  assert.equal(noKey.showRetry, false);
+
+  const empty = describeKakaoStatus({ status: 'empty' });
+  assert.match(empty.text, /없어요/);
+  assert.equal(empty.showRetry, false);
+
+  const ok = describeKakaoStatus({ status: 'ok', totalFetched: 14, shownCount: 12 });
+  assert.match(ok.text, /12곳 표시/);
+  assert.equal(ok.showRetry, false);
+});
+
+test('Kakao proxy client fetches Worker endpoint, maps PK6 items, and reports clear reason codes', async () => {
+  assert.equal(hasKakaoProxy('https://daechi-parking-kakao-proxy.workers.dev'), true);
+  assert.equal(hasKakaoProxy('javascript:alert(1)'), false);
+  assert.equal(getKakaoProxyUrl('  https://example.workers.dev  '), 'https://example.workers.dev');
+  assert.equal(hasKakaoSource({ apiKey: '', proxyUrl: 'https://example.workers.dev' }), true);
+
+  let requestedUrl = '';
+  const okRes = await fetchPrivateParkingViaProxy({
+    lat: 37.4981,
+    lng: 127.0626,
+    radius: 500,
+    proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev',
+    fetchImpl: async (url) => {
+      requestedUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            status: 'ok',
+            items: [
+              {
+                placeId: '777',
+                name: '대치 민영주차장',
+                address: '서울 강남구 대치동 999',
+                roadAddress: '서울 강남구 도곡로 500',
+                placeUrl: 'https://place.map.kakao.com/777',
+                lat: 37.4982,
+                lng: 127.0628,
+                distance: 120,
+              },
+            ],
+          };
+        },
+      };
+    },
+  });
+  assert.match(requestedUrl, /^https:\/\/daechi-parking-kakao-proxy\.workers\.dev\/api\/pk6\?/);
+  assert.match(requestedUrl, /lat=37\.4981/);
+  assert.match(requestedUrl, /lng=127\.0626/);
+  assert.match(requestedUrl, /radius=500/);
+  assert.equal(okRes.status, 'ok');
+  assert.equal(okRes.source, 'proxy');
+  assert.equal(okRes.items.length, 1);
+  assert.equal(okRes.items[0].placeId, '777');
+
+  // HTTP 502 error propagates reason code
+  const errRes = await fetchPrivateParkingViaProxy({
+    lat: 37.4981,
+    lng: 127.0626,
+    proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 502,
+      async json() {
+        return { status: 'error', reason: 'api-error', items: [] };
+      },
+    }),
+  });
+  assert.equal(errRes.status, 'error');
+  assert.equal(errRes.reason, 'api-error');
+
+  // Abort timeout reports proxy-timeout
+  const timeoutRes = await fetchPrivateParkingViaProxy({
+    lat: 37.4981,
+    lng: 127.0626,
+    proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev',
+    timeoutMs: 15,
+    fetchImpl: (_url, opts) =>
+      new Promise((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => {
+          const e = new Error('aborted');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      }),
+  });
+  assert.equal(timeoutRes.status, 'error');
+  assert.equal(timeoutRes.reason, 'proxy-timeout');
+
+  // searchPrivateParkingKakao prefers proxy over SDK when proxyUrl is configured
+  const viaMain = await searchPrivateParkingKakao({
+    lat: 37.4981,
+    lng: 127.0626,
+    proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev',
+    apiKey: '',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return { status: 'empty', items: [] };
+      },
+    }),
+  });
+  assert.equal(viaMain.status, 'empty');
+  assert.equal(viaMain.source, 'proxy');
+});
+
+test('Kakao SDK path reports exact reason codes (sdk-load-failed, services-unavailable, api-error, sdk-timeout)', async () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+
+  const setupMockDom = (onAppend) => {
+    globalThis.window = {};
+    globalThis.document = {
+      createElement: () => ({
+        async: false,
+        src: '',
+        onload: null,
+        onerror: null,
+        removed: false,
+        remove() {
+          this.removed = true;
+        },
+      }),
+      head: {
+        appendChild(script) {
+          onAppend(script);
+        },
+      },
+    };
+  };
+
+  try {
+    // 1) sdk-load-failed
+    setupMockDom((script) => setTimeout(() => script.onerror(), 1));
+    const loadFail = await searchPrivateParkingKakao({ lat: 37.4981, lng: 127.0626, apiKey: 'k1', timeoutMs: 200 });
+    assert.equal(loadFail.status, 'error');
+    assert.equal(loadFail.reason, 'sdk-load-failed');
+
+    // 2) services-unavailable
+    setupMockDom((script) => {
+      setTimeout(() => {
+        globalThis.window.kakao = { maps: { load: (cb) => cb() } };
+        script.onload();
+      }, 1);
+    });
+    const svcFail = await searchPrivateParkingKakao({ lat: 37.4981, lng: 127.0626, apiKey: 'k1', timeoutMs: 200 });
+    assert.equal(svcFail.status, 'error');
+    assert.equal(svcFail.reason, 'services-unavailable');
+
+    // 3) sdk-timeout
+    setupMockDom(() => {});
+    const timeoutFail = await searchPrivateParkingKakao({ lat: 37.4981, lng: 127.0626, apiKey: 'k1', timeoutMs: 20 });
+    assert.equal(timeoutFail.status, 'error');
+    assert.equal(timeoutFail.reason, 'sdk-timeout');
+
+    // 4) api-error when categorySearch returns ERROR
+    setupMockDom((script) => {
+      setTimeout(() => {
+        globalThis.window.kakao = {
+          maps: {
+            load: (cb) => cb(),
+            services: {
+              Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' },
+              SortBy: { DISTANCE: 'DISTANCE' },
+              Places: class {
+                categorySearch(_cat, cb) {
+                  cb([], 'ERROR');
+                }
+              },
+            },
+          },
+        };
+        script.onload();
+      }, 1);
+    });
+    const apiErr = await searchPrivateParkingKakao({ lat: 37.4981, lng: 127.0626, apiKey: 'k1', timeoutMs: 200 });
+    assert.equal(apiErr.status, 'error');
+    assert.equal(apiErr.reason, 'api-error');
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
 });
