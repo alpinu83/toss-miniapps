@@ -1,6 +1,8 @@
 # `daechi-parking-kakao-proxy` (Cloudflare Worker)
 
-대치동 하원 주차(`daechi-parking`) 토스 WebView 환경에서 카카오 지도 JS SDK 로드 실패 문제를 해결하기 위한 **카카오 로컬 REST API (`PK6`, 반경 500m) 중계 Worker**입니다.
+대치동 하원 주차(`daechi-parking`) 토스 WebView 환경에서 카카오 지도 JS SDK 로드 실패 문제를 해결하기 위한 **카카오 로컬 REST API 중계 Worker**입니다.
+- `GET /api/pk6`: 주변 민영 주차장(`PK6`, 반경 `100~500m`)
+- `GET /api/search`: 학원·건물·주소 키워드 위치 검색(강남 좌표 범위 제한, 최대 10건)
 
 ## 설계 원칙
 - **보안**: `KAKAO_REST_API_KEY`는 코드·설정에 절대 넣지 않고 Worker 비밀값(Secret)으로만 보관합니다.
@@ -34,6 +36,8 @@ npx wrangler secret put KAKAO_REST_API_KEY
 curl -i "https://<worker-url>/health"
 curl -i -H "Origin: https://daechi-parking.private-apps.tossmini.com" \
   "https://<worker-url>/api/pk6?lat=37.4981&lng=127.0626&radius=500"
+curl -i -H "Origin: https://daechi-parking.private-apps.tossmini.com" \
+  "https://<worker-url>/api/search?q=%EC%9D%80%EB%A7%88%EC%83%81%EA%B0%80"
 ```
 
 ### 앱(`daechi-parking`) 연결

@@ -23,6 +23,8 @@ import {
   hasKakaoSource,
   fetchPrivateParkingViaProxy,
   searchPrivateParkingKakao,
+  searchLocationsViaProxy,
+  searchLocationsKakao,
   describeKakaoStatus,
 } from '../src/kakao-places.js';
 import { createSearchInputController, bindSearchInputEvents } from '../src/search-input.js';
@@ -30,9 +32,20 @@ import {
   createInitialState,
   normalizeState,
   setMyAcademy,
+  roundCoord5,
   toggleFavoritePublic,
   toggleFavoriteKakao,
 } from '../src/store.js';
+import {
+  projectCoord,
+  unprojectSvgPoint,
+  createSvgViewport,
+  zoomSvgViewport,
+  panSvgViewport,
+  getSvgViewBox,
+  getSvgCenterCoord,
+  describeMapStatus,
+} from '../src/map-view.js';
 import {
   normalizePublicParkingRows,
   normalizeCctvRows,
@@ -157,20 +170,147 @@ test('Kakao favorites strictly store ONLY placeId and placeUrl (no name, address
   assert.deepEqual(Object.keys(reloaded.favoriteKakaoPlaces[0]).sort(), ['placeId', 'placeUrl', 'savedAt']);
 });
 
-test('store persists myAcademy, pickup time, and public favorites locally', () => {
+test('store persists ONLY 5-decimal coords and user academy name (never stores Kakao place raw bundles)', () => {
   let st = createInitialState(dataset.hubs[0]);
-  st = setMyAcademy(st, { name: '대치수학학원', hub: dataset.hubs[2], pickupTime: '21:40' });
+  st = setMyAcademy(st, {
+    name: '대치수학학원',
+    lat: 37.49621987,
+    lng: 127.05294123,
+    pickupTime: '21:40',
+    // 카카오 검색 결과 원본 필드가 섞여 들어와도 절대 저장되지 않아야 함
+    placeId: '123456',
+    placeName: '카카오 원본 학원명',
+    address: '서울 강남구 대치동 989',
+    roadAddress: '서울 강남구 도곡로 450',
+    placeUrl: 'https://place.map.kakao.com/123456',
+    category: '학원',
+  });
   assert.equal(st.myAcademy.configured, true);
   assert.equal(st.myAcademy.name, '대치수학학원');
   assert.equal(st.myAcademy.pickupTime, '21:40');
-  assert.equal(st.myAcademy.hubId, 'hanti-stn');
+  assert.equal(st.myAcademy.lat, 37.49622);
+  assert.equal(st.myAcademy.lng, 127.05294);
+  assert.deepEqual(Object.keys(st.myAcademy).sort(), ['configured', 'lat', 'lng', 'name', 'pickupTime']);
+
+  // Out-of-bounds coords rejected cleanly
+  const rejected = setMyAcademy(st, { name: '부산학원', lat: 35.1796, lng: 129.0756, pickupTime: '21:00' });
+  assert.equal(rejected.myAcademy.lat, 37.49622);
 
   st = toggleFavoritePublic(st, 'pub-hangnyeoul');
   assert.deepEqual(st.favoritePublicIds, ['pub-hangnyeoul']);
-  const reloaded = normalizeState(JSON.parse(JSON.stringify(st)), dataset.hubs[0]);
+  const reloaded = normalizeState(
+    {
+      ...JSON.parse(JSON.stringify(st)),
+      myAcademy: {
+        ...st.myAcademy,
+        lat: 37.49621999,
+        lng: 127.05294001,
+        address: 'POLLUTED_ADDR',
+        roadAddress: 'POLLUTED_ROAD',
+        placeName: 'POLLUTED_NAME',
+        placeId: 'POLLUTED_ID',
+      },
+    },
+    dataset.hubs[0],
+  );
+  assert.deepEqual(Object.keys(reloaded.myAcademy).sort(), ['configured', 'lat', 'lng', 'name', 'pickupTime']);
+  assert.equal(reloaded.myAcademy.lat, roundCoord5(37.49621999));
+  assert.equal(reloaded.myAcademy.lng, roundCoord5(127.05294001));
   assert.equal(reloaded.myAcademy.name, '대치수학학원');
   assert.equal(reloaded.myAcademy.pickupTime, '21:40');
   assert.deepEqual(reloaded.favoritePublicIds, ['pub-hangnyeoul']);
+});
+
+test('location search client calls /api/search, enforces Gangnam bounds + max 10 items, and does not persist results', async () => {
+  let requestedUrl = '';
+  const docs = Array.from({ length: 12 }, (_, i) => ({
+    placeId: String(5000 + i),
+    name: `은마 인근 학원 ${i + 1}`,
+    address: `서울 강남구 대치동 9${i}0`,
+    roadAddress: `서울 강남구 도곡로 4${i}0`,
+    lat: 37.4981 + i * 0.0001,
+    lng: 127.0626 + i * 0.0001,
+  }));
+  docs.unshift({
+    placeId: '999',
+    name: '범위밖 장소',
+    address: '경기도 성남시',
+    lat: 37.35,
+    lng: 127.11,
+  });
+
+  const res = await searchLocationsViaProxy({
+    query: '은마상가',
+    lat: 37.4981,
+    lng: 127.0626,
+    proxyUrl: 'https://daechi-parking-kakao-proxy.workers.dev/api/pk6',
+    fetchImpl: async (url) => {
+      requestedUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { status: 'ok', items: docs };
+        },
+      };
+    },
+  });
+
+  assert.match(requestedUrl, /^https:\/\/daechi-parking-kakao-proxy\.workers\.dev\/api\/search\?/);
+  assert.match(requestedUrl, /q=%EC%9D%80%EB%A7%88%EC%83%81%EA%B0%80/);
+  assert.equal(res.status, 'ok');
+  assert.equal(res.items.length, 10);
+  assert.equal(res.items.some((x) => x.placeId === '999'), false);
+
+  // Empty query rejected without network call
+  const emptyQ = await searchLocationsKakao({ query: '   ', proxyUrl: 'https://example.workers.dev' });
+  assert.equal(emptyQ.status, 'invalid-query');
+
+  // Privacy & no-storage verification in main.js and privacy.md
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  const privacyText = fs.readFileSync(path.resolve(appRoot, '../../store/daechi-parking/privacy.md'), 'utf8');
+  assert.match(mainText, /위치 권한\(GPS\)은 요청하지 않아요/);
+  assert.match(mainText, /원본\(이름·주소 묶음\)은 저장하지 않아요/);
+  assert.match(privacyText, /위치 권한\(GPS\)을 요청하지 않으며/);
+  assert.match(privacyText, /위치 좌표를 기기에만 저장/);
+  assert.doesNotMatch(mainText, /<select\s+name="hubId"/);
+});
+
+test('fallback SVG map supports zoom (1x..4x), pan clamping, coordinate unprojection, and clear fallback reason codes', () => {
+  const origin = { lat: 37.4981, lng: 127.0626 };
+  const p = projectCoord(origin.lat, origin.lng);
+  const back = unprojectSvgPoint(p.x, p.y);
+  assert.ok(Math.abs(back.lat - origin.lat) < 0.0005);
+  assert.ok(Math.abs(back.lng - origin.lng) < 0.0005);
+
+  const vp1 = createSvgViewport({ centerLat: origin.lat, centerLng: origin.lng, zoom: 1 });
+  assert.equal(vp1.zoom, 1);
+  const vp2 = zoomSvgViewport(vp1, 2);
+  assert.equal(vp2.zoom, 2);
+  assert.notEqual(getSvgViewBox(vp1), getSvgViewBox(vp2));
+
+  // Zoom capped at 4x and floored at 1x
+  assert.equal(zoomSvgViewport(vp2, 10).zoom, 4);
+  assert.equal(zoomSvgViewport(vp1, 0.1).zoom, 1);
+
+  // Panning shifts center coordinate inside Gangnam bounds
+  const panned = panSvgViewport(vp2, 0.2, 0.15);
+  const c1 = getSvgCenterCoord(vp2);
+  const c2 = getSvgCenterCoord(panned);
+  assert.notDeepEqual(c1, c2);
+
+  // Reason codes for fallback map status
+  const noKey = describeMapStatus('svg', 'no-key');
+  assert.equal(noKey.code, 'no-key');
+  assert.equal(noKey.showRetry, false);
+
+  const loadFailed = describeMapStatus('svg', 'sdk-load-failed');
+  assert.equal(loadFailed.code, 'sdk-load-failed');
+  assert.equal(loadFailed.showRetry, true);
+
+  const kakaoOk = describeMapStatus('kakao');
+  assert.equal(kakaoOk.tone, 'ok');
+  assert.equal(kakaoOk.code, '');
 });
 
 test('CCTV and roadside allowance evaluate pickup times properly', () => {
