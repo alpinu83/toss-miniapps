@@ -8,6 +8,10 @@ import {
   haversineMeters,
   calculateStayFee,
   estimateShortStayFees,
+  formatLotFeeOneLine,
+  getFreeMinutesBadgeText,
+  getParkingMethodInfo,
+  getCurrentKstHHMM,
   isDuplicateWithPublic,
   deduplicateKakaoPlaces,
   mergeParkingResults,
@@ -1308,4 +1312,146 @@ test('③④⑤⑥⑦⑧⑨⑫⑭ UI compliance: 기준 위치, keep-all, zoom b
   // ⑭ 공공데이터 원자료 그대로 유지 (수정 금지)
   assert.ok(dataset.cctvs.some((c) => c.location.includes('은마아프트 북문앞')));
   assert.ok(dataset.cctvs.some((c) => c.location.includes('대치레미안하이스턴')));
+});
+
+test('①② list fee one-line, free-minutes badge (>0 only), private Kakao CTA, and non-guessed parking method', () => {
+  const hangnyeoul = dataset.publicLots.find((l) => l.name.includes('학여울역'));
+  const tancheon = dataset.publicLots.find((l) => l.name.includes('탄천'));
+  assert.equal(formatLotFeeOneLine(hangnyeoul), '기본 5분 370원 · 1시간 4,440원');
+  assert.equal(formatLotFeeOneLine(tancheon), '기본 5분 100원 · 1시간 1,200원');
+
+  // 현재 공영 14곳은 모두 freeMinutes === 0 이므로 무료 배지가 뜨지 않아야 함
+  for (const lot of dataset.publicLots) {
+    assert.equal(lot.freeMinutes, 0);
+    assert.equal(getFreeMinutesBadgeText(lot), '');
+    // 공공데이터 원자료에 기계식/자주식 필드가 없으므로 임의 추정 금지 -> 미확인
+    const method = getParkingMethodInfo(lot);
+    assert.equal(method.verified, false);
+    assert.equal(method.label, '주차 방식 미확인');
+  }
+
+  // freeMinutes > 0 및 출처 확인 주차 방식(자주식/기계식)이 주입되면 정확히 표기
+  assert.equal(getFreeMinutesBadgeText({ freeMinutes: 10 }), '10분 무료');
+  assert.equal(getFreeMinutesBadgeText({ freeMinutes: 0 }), '');
+  assert.deepEqual(getParkingMethodInfo({ parkingMethod: 'self' }), { code: 'self', label: '자주식', verified: true });
+  assert.deepEqual(getParkingMethodInfo({ parkingMethod: 'mechanical' }), { code: 'mechanical', label: '기계식', verified: true });
+  assert.deepEqual(getParkingMethodInfo({ category: '구영 노상', name: '테스트 노상주차장' }), {
+    code: 'unknown',
+    label: '주차 방식 미확인',
+    verified: false,
+  });
+
+  const merged = mergeParkingResults(
+    dataset.publicLots,
+    [
+      {
+        placeId: '9911',
+        name: '대치 민영테스트 주차장',
+        address: '서울 강남구 대치동 989-1',
+        lat: 37.4985,
+        lng: 127.0621,
+        placeUrl: 'https://place.map.kakao.com/9911',
+      },
+    ],
+    dataset.hubs[0],
+  );
+  const pubItem = merged.find((x) => x.kind === 'public' && x.name.includes('학여울역'));
+  const privItem = merged.find((x) => x.kind === 'kakao');
+  assert.equal(pubItem.feeOneLine, '기본 5분 370원 · 1시간 4,440원');
+  assert.equal(pubItem.freeMinutesBadge, '');
+  assert.equal(pubItem.parkingMethodInfo.label, '주차 방식 미확인');
+  assert.equal(privItem.feeOneLine, '');
+  assert.equal(privItem.parkingMethodInfo.label, '주차 방식 미확인');
+
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(mainText, /요금은 카카오맵에서/);
+  assert.match(mainText, /badge free-highlight/);
+});
+
+test('③④ search help hidden by default with ? toggle, and parking tab map between search and list supports public+private pins', () => {
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(mainText, /let searchHelpOpen = false;/);
+  assert.match(mainText, /id="toggleSearchHelpBtn"/);
+  assert.match(mainText, /id="searchHelpPanel"/);
+
+  // 검색 카드 -> 지도 카드 -> 리스트 카드 순서 배치 검증
+  const idxSearch = mainText.indexOf('id="parkingSearchCard"');
+  const idxMap = mainText.indexOf('id="parkingMapCard"');
+  const idxList = mainText.indexOf('id="parkingResultsCard"');
+  assert.ok(idxSearch > 0 && idxMap > idxSearch && idxList > idxMap, 'order must be search -> map -> list');
+
+  // 주차 찾기 지도 SVG 마크업에 공영(P) + 민영(민) + 기준 위치가 모두 렌더링되며 콜론 포함 kakao ID 핀 클릭이 보존됨
+  const privateLots = [
+    {
+      id: 'kakao:777',
+      placeId: '777',
+      name: '대치타워 민영주차장',
+      lat: 37.4985,
+      lng: 127.0621,
+      kind: 'kakao',
+    },
+  ];
+  const svg = renderDaechiSvgMarkup({
+    origin: dataset.hubs[0],
+    publicLots: dataset.publicLots.slice(0, 2),
+    privateLots,
+    layers: { cctv: false, parking: true, roadside: false },
+  });
+  assert.match(svg, /data-map-pin="parking:kakao:777"/);
+  assert.match(svg, /data-map-pin="parking:pub-/);
+
+  const container = createMiniElement('div');
+  const selected = [];
+  const ctrl = mountInteractiveMap(container, {
+    mode: 'parking',
+    origin: dataset.hubs[0],
+    publicLots: dataset.publicLots.slice(0, 2),
+    privateLots,
+    layers: { cctv: false, parking: true, roadside: false },
+    apiKey: '',
+    onSelectPin: (pin) => selected.push(pin),
+  });
+  const svgHost = container.querySelector('[data-svg-host]');
+  svgHost.dispatch('click', {
+    target: {
+      closest: (sel) => (sel === '[data-map-pin]' ? { dataset: { mapPin: 'parking:kakao:777' } } : null),
+    },
+  });
+  assert.deepEqual(selected, [{ kind: 'parking', id: 'kakao:777' }]);
+  ctrl.destroy();
+});
+
+test('⑤ enforcement time defaults to current KST, filters active CCTV & roadside zones, and reuses #pickupTimeInput with reset-to-now', () => {
+  // KST(UTC+9) 시각 변환 검증 (UTC 날짜 경계 포함)
+  assert.equal(getCurrentKstHHMM(new Date('2026-12-10T13:30:00Z')), '22:30');
+  assert.equal(getCurrentKstHHMM(new Date('2026-12-10T22:05:00Z')), '07:05');
+  assert.equal(getCurrentKstHHMM(new Date('2026-12-11T05:00:00Z')), '14:00');
+
+  // filterByActiveTime=true 시 해당 시각에 유효한 단속 CCTV·길가 허용 구역만 표시
+  const svgDay = renderDaechiSvgMarkup({
+    origin: dataset.hubs[0],
+    cctvs: dataset.cctvs.slice(0, 3),
+    roadsideZones: dataset.roadsideZones.slice(0, 3),
+    pickupTime: '14:00',
+    filterByActiveTime: true,
+  });
+  assert.match(svgDay, /data-map-pin="cctv:/, '14:00 must show active CCTVs');
+  assert.doesNotMatch(svgDay, /data-map-pin="roadside:/, '14:00 must exclude night-only roadside zones');
+
+  const svgNight = renderDaechiSvgMarkup({
+    origin: dataset.hubs[0],
+    cctvs: dataset.cctvs.slice(0, 3),
+    roadsideZones: dataset.roadsideZones.slice(0, 3),
+    pickupTime: '22:30',
+    filterByActiveTime: true,
+  });
+  assert.doesNotMatch(svgNight, /data-map-pin="cctv:/, '22:30 must exclude off-hours general CCTVs');
+  assert.match(svgNight, /data-map-pin="roadside:/, '22:30 must show allowed roadside zones');
+
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(mainText, /let enforcementTimeMode = 'now';/);
+  assert.match(mainText, /id="openTimeSheetBtn"/);
+  assert.match(mainText, /id="resetTimeNowBtn"/);
+  assert.match(mainText, /function openTimeSheet\(\)/);
+  assert.match(mainText, /filterByActiveTime:\s*true/);
 });

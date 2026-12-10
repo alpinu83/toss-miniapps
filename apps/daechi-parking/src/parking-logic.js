@@ -69,6 +69,50 @@ export function estimateShortStayFees(lot) {
 }
 
 /**
+ * 리스트 카드·상세용 공영주차장 짧은 요금 한 줄 요약.
+ * 예: "기본 5분 370원 · 1시간 4,440원"
+ */
+export function formatLotFeeOneLine(lot) {
+  if (!lot) return '';
+  const baseMin = Number(lot.baseMinutes);
+  const baseFee = Number(lot.baseFee);
+  const hourFee = calculateStayFee(lot, 60);
+  if (Number.isFinite(baseMin) && baseMin > 0 && Number.isFinite(baseFee) && baseFee >= 0 && hourFee !== null) {
+    if (baseFee === 0 && hourFee === 0) return '무료';
+    return `기본 ${Math.round(baseMin)}분 ${formatWon(baseFee)} · 1시간 ${formatWon(hourFee)}`;
+  }
+  return String(lot.feeSummary || '').trim();
+}
+
+/**
+ * 무료 회차·무료 주차 시간이 0보다 클 때만 강조 배지 문구를 반환한다.
+ * 예: freeMinutes=10 -> "10분 무료", freeMinutes=0 -> ""
+ */
+export function getFreeMinutesBadgeText(lot) {
+  const free = Number(lot?.freeMinutes);
+  if (!Number.isFinite(free) || free <= 0) return '';
+  return `${Math.round(free)}분 무료`;
+}
+
+/**
+ * 공공데이터 등 출처로 확인된 주차 방식(자주식/기계식)만 반환한다.
+ * 출처 필드가 없으면 임의 추정하지 않고 미확인으로 반환한다.
+ */
+export function getParkingMethodInfo(lot) {
+  const raw = String(lot?.parkingMethod || '').trim().toLowerCase();
+  if (raw === 'self' || raw === '자주식') {
+    return { code: 'self', label: '자주식', verified: true };
+  }
+  if (raw === 'mechanical' || raw === '기계식') {
+    return { code: 'mechanical', label: '기계식', verified: true };
+  }
+  if (raw === 'mixed' || raw === '혼용' || raw === '자주식·기계식') {
+    return { code: 'mixed', label: '자주식·기계식', verified: true };
+  }
+  return { code: 'unknown', label: '주차 방식 미확인', verified: false };
+}
+
+/**
  * 공영주차장(공공데이터)과 카카오 PK6 결과 중복 판정용 이름 정규화.
  */
 export function normalizeLotName(name) {
@@ -210,6 +254,9 @@ export function mergeParkingResults(publicLots, kakaoPlaces, origin, { query = '
       distance,
       walkMin: walkingMinutes(distance),
       shortFees: estimateShortStayFees(lot),
+      feeOneLine: formatLotFeeOneLine(lot),
+      freeMinutesBadge: getFreeMinutesBadgeText(lot),
+      parkingMethodInfo: getParkingMethodInfo(lot),
       isFavorite: favPubSet.has(lot.id),
       // 실시간 잔여 면수는 실제 연동 숫자가 있을 때만 표시 (현재 앱은 총 면수·요금만 제공)
       realtimeAvailable: lot.hasRealtime ? lot.realtimeSampleAvailable ?? null : null,
@@ -236,6 +283,9 @@ export function mergeParkingResults(publicLots, kakaoPlaces, origin, { query = '
       hasRealtime: false,
       totalSpaces: null,
       shortFees: [],
+      feeOneLine: '',
+      freeMinutesBadge: '',
+      parkingMethodInfo: getParkingMethodInfo(k),
       distance,
       walkMin: walkingMinutes(distance),
       isFavorite: favKakaoSet.has(String(k.placeId)),
@@ -272,6 +322,18 @@ export function parseHHMM(timeStr) {
   const min = Number(m[2]);
   if (h < 0 || h > 23 || min < 0 || min > 59) return null;
   return h * 60 + min;
+}
+
+/**
+ * 지정한 Date(기본값: 현재 시각)를 한국 표준시(KST, UTC+9) 기준 "HH:MM"으로 반환한다.
+ */
+export function getCurrentKstHHMM(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return '00:00';
+  const kst = new Date(d.getTime() + 9 * 60 * 60 * 1000);
+  const h = String(kst.getUTCHours()).padStart(2, '0');
+  const m = String(kst.getUTCMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
 }
 
 /**

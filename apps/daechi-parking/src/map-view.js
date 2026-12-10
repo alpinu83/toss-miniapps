@@ -3,7 +3,7 @@
 // 2) 예비 엔진: 고품질 확대·이동 SVG 지도 (1x~4x 줌, +/- 버튼, 두 손가락 핀치 줌, 드래그 이동, 길게 누르기)
 //    — 토스 WebView 등에서 SDK 로드 실패·키 미설정 시에도 빈 화면 없이 즉시 동작하며 이유 코드를 표시한다.
 
-import { evaluateCctvStatus } from './parking-logic.js';
+import { evaluateCctvStatus, evaluateRoadsideZone } from './parking-logic.js';
 import { getKakaoJsKey, loadKakaoMapSdk } from './kakao-places.js';
 import { GANGNAM_BOUNDS, roundCoord5 } from './store.js';
 
@@ -192,12 +192,14 @@ const LANDMARKS = [
 export function renderDaechiSvgMarkup({
   origin,
   publicLots = [],
+  privateLots = [],
   cctvs = [],
   roadsideZones = [],
   pickupTime = '21:50',
   layers = { cctv: true, parking: true, roadside: true },
   selectedPinId = null,
   viewport = null,
+  filterByActiveTime = false,
 }) {
   const vp = clampSvgViewport(viewport || createSvgViewport({ centerLat: origin?.lat, centerLng: origin?.lng, zoom: 1 }));
   const viewBox = getSvgViewBox(vp);
@@ -244,12 +246,15 @@ export function renderDaechiSvgMarkup({
 
   const roadsidePins = layers.roadside
     ? roadsideZones
+        .filter((z) => !filterByActiveTime || evaluateRoadsideZone(z, pickupTime).allowedNow)
         .map((z) => {
           const p = projectCoord(z.lat, z.lng);
           const sel = selectedPinId === z.id;
+          const evalRes = evaluateRoadsideZone(z, pickupTime);
           const half = 9 * inv;
+          const fill = evalRes.allowedNow ? '#03b26c' : '#94a3b8';
           return `<g class="map-pin" data-map-pin="roadside:${escapeHtml(z.id)}" tabindex="0" role="button" aria-label="${escapeHtml(z.name)}">
-            <rect x="${(p.x - half).toFixed(2)}" y="${(p.y - half).toFixed(2)}" width="${(half * 2).toFixed(2)}" height="${(half * 2).toFixed(2)}" rx="${(5 * inv).toFixed(2)}" fill="#03b26c" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.4 : 1.4) * inv).toFixed(2)}" />
+            <rect x="${(p.x - half).toFixed(2)}" y="${(p.y - half).toFixed(2)}" width="${(half * 2).toFixed(2)}" height="${(half * 2).toFixed(2)}" rx="${(5 * inv).toFixed(2)}" fill="${fill}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.4 : 1.4) * inv).toFixed(2)}" />
             <text x="${p.x}" y="${(p.y + 3.4 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(9.5 * inv).toFixed(2)}" font-weight="700">허</text>
           </g>`;
         })
@@ -258,6 +263,7 @@ export function renderDaechiSvgMarkup({
 
   const cctvPins = layers.cctv
     ? cctvs
+        .filter((c) => !filterByActiveTime || evaluateCctvStatus(c, pickupTime).active)
         .map((c) => {
           const p = projectCoord(c.lat, c.lng);
           const st = evaluateCctvStatus(c, pickupTime);
@@ -268,6 +274,20 @@ export function renderDaechiSvgMarkup({
             <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${((sel ? 1.8 : 0.8) * inv).toFixed(2)}" stroke-dasharray="${sel ? 'none' : `${(3 * inv).toFixed(1)} ${(2 * inv).toFixed(1)}`}" pointer-events="none" />
             <circle cx="${p.x}" cy="${p.y}" r="${(8.2 * inv).toFixed(2)}" fill="${color}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.3 : 1.3) * inv).toFixed(2)}" />
             <text x="${p.x}" y="${(p.y + 3 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(8 * inv).toFixed(2)}" font-weight="800">${c.is24h ? '24' : 'C'}</text>
+          </g>`;
+        })
+        .join('')
+    : '';
+
+  const privateParkingPins = layers.parking
+    ? (privateLots || [])
+        .filter((lot) => Number.isFinite(lot?.lat) && Number.isFinite(lot?.lng))
+        .map((lot) => {
+          const p = projectCoord(lot.lat, lot.lng);
+          const sel = selectedPinId === lot.id;
+          return `<g class="map-pin" data-map-pin="parking:${escapeHtml(lot.id)}" tabindex="0" role="button" aria-label="${escapeHtml(lot.name)}">
+            <circle cx="${p.x}" cy="${p.y}" r="${(9.2 * inv).toFixed(2)}" fill="#eab308" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.4 : 1.6) * inv).toFixed(2)}" />
+            <text x="${p.x}" y="${(p.y + 3.4 * inv).toFixed(2)}" text-anchor="middle" fill="#191f28" font-size="${(9.5 * inv).toFixed(2)}" font-weight="800">민</text>
           </g>`;
         })
         .join('')
@@ -305,6 +325,7 @@ export function renderDaechiSvgMarkup({
     ${landmarkMarks}
     ${roadsidePins}
     ${cctvPins}
+    ${privateParkingPins}
     ${parkingPins}
     ${originPin}
   </svg>`;
@@ -340,7 +361,7 @@ function buildKakaoMarkerDom({ className, text, title, selected = false, onClick
 
 /**
  * 컨테이너 DOM에 듀얼 엔진(카카오맵 실제 지도 + 확대/이동 SVG 예비 지도)을 마운트한다.
- * - mode: 'explore' (단속 지도 탭) | 'picker' (학원 등록 시트 위치 선택기)
+ * - mode: 'explore' (단속 지도 탭) | 'parking' (주차 찾기 탭) | 'picker' (학원 등록 시트 위치 선택기)
  */
 export function mountInteractiveMap(
   container,
@@ -348,12 +369,14 @@ export function mountInteractiveMap(
     mode = 'explore',
     origin,
     publicLots = [],
+    privateLots = [],
     cctvs = [],
     roadsideZones = [],
     pickupTime = '21:50',
     layers = { cctv: true, parking: true, roadside: true },
     selectedPinId = null,
-    initialZoom = mode === 'picker' ? 2.0 : 1.35,
+    filterByActiveTime = false,
+    initialZoom = mode === 'picker' ? 2.0 : mode === 'parking' ? 1.5 : 1.35,
     initialKakaoLevel = mode === 'picker' ? 3 : 4,
     apiKey,
     onSelectPin,
@@ -365,6 +388,9 @@ export function mountInteractiveMap(
 
   let destroyed = false;
   let currentOrigin = origin || { lat: 37.4981, lng: 127.0626 };
+  let currentPublicLots = Array.isArray(publicLots) ? publicLots : [];
+  let currentPrivateLots = Array.isArray(privateLots) ? privateLots : [];
+  let currentFilterByActiveTime = Boolean(filterByActiveTime);
   let targetCenter = {
     lat: roundCoord5(currentOrigin.lat),
     lng: roundCoord5(currentOrigin.lng),
@@ -417,8 +443,26 @@ export function mountInteractiveMap(
   let kakaoOverlayMeta = [];
   let kakaoCircles = [];
 
+  const shellModeClass = mode === 'picker' ? 'is-picker' : mode === 'parking' ? 'is-parking' : '';
+  const legendHtml =
+    mode === 'explore'
+      ? `<div class="map-legend">
+          <span><i class="dot blue"></i>공영주차장</span>
+          <span><i class="dot red"></i>24시간 CCTV (100m)</span>
+          <span><i class="dot amber"></i>일반 CCTV</span>
+          <span><i class="dot green"></i>길가 허용</span>
+          <span><i class="dot dark"></i>기준 위치</span>
+        </div>`
+      : mode === 'parking'
+        ? `<div class="map-legend">
+            <span><i class="dot blue"></i>공영주차장</span>
+            <span><i class="dot kakao"></i>민영주차장</span>
+            <span><i class="dot dark"></i>기준 위치</span>
+          </div>`
+        : '';
+
   container.innerHTML = `
-    <div class="map-shell ${mode === 'picker' ? 'is-picker' : ''}">
+    <div class="map-shell ${shellModeClass}">
       <div class="map-status-bar" data-map-status></div>
       <div class="map-canvas-wrap">
         <div class="map-kakao-host" data-kakao-host hidden></div>
@@ -438,17 +482,7 @@ export function mountInteractiveMap(
           <button type="button" class="map-empty-zoom-btn" data-map-zoom="out">주변 보기(−)</button>
         </div>
       </div>
-      ${
-        mode === 'explore'
-          ? `<div class="map-legend">
-              <span><i class="dot blue"></i>공영주차장</span>
-              <span><i class="dot red"></i>24시간 CCTV (100m)</span>
-              <span><i class="dot amber"></i>일반 CCTV</span>
-              <span><i class="dot green"></i>길가 허용</span>
-              <span><i class="dot dark"></i>기준 위치</span>
-            </div>`
-          : ''
-      }
+      ${legendHtml}
     </div>
   `;
 
@@ -508,13 +542,15 @@ export function mountInteractiveMap(
     const svgOrigin = mode === 'picker' ? targetCenter : currentOrigin;
     svgHost.innerHTML = renderDaechiSvgMarkup({
       origin: svgOrigin,
-      publicLots,
+      publicLots: currentPublicLots,
+      privateLots: currentPrivateLots,
       cctvs,
       roadsideZones,
       pickupTime: currentPickupTime,
       layers: currentLayers,
       selectedPinId: currentSelectedPinId,
       viewport: svgViewport,
+      filterByActiveTime: currentFilterByActiveTime,
     });
     updateZoomBadge();
   }
@@ -598,6 +634,7 @@ export function mountInteractiveMap(
     if (currentLayers.cctv) {
       for (const c of cctvs) {
         const st = evaluateCctvStatus(c, currentPickupTime);
+        if (currentFilterByActiveTime && !st.active) continue;
         const sel = currentSelectedPinId === c.id;
         const strokeColor = c.is24h ? '#e11d48' : st.active ? '#f59e0b' : '#94a3b8';
         if (typeof maps.Circle === 'function') {
@@ -635,9 +672,11 @@ export function mountInteractiveMap(
 
     if (currentLayers.roadside) {
       for (const z of roadsideZones) {
+        const evalRes = evaluateRoadsideZone(z, currentPickupTime);
+        if (currentFilterByActiveTime && !evalRes.allowedNow) continue;
         const sel = currentSelectedPinId === z.id;
         const dom = buildKakaoMarkerDom({
-          className: 'pin-roadside',
+          className: evalRes.allowedNow ? 'pin-roadside' : 'pin-roadside-off',
           text: '허',
           title: z.name,
           selected: sel,
@@ -656,7 +695,28 @@ export function mountInteractiveMap(
     }
 
     if (currentLayers.parking) {
-      for (const lot of publicLots) {
+      for (const lot of currentPrivateLots) {
+        if (!Number.isFinite(lot?.lat) || !Number.isFinite(lot?.lng)) continue;
+        const sel = currentSelectedPinId === lot.id;
+        const dom = buildKakaoMarkerDom({
+          className: 'pin-parking-private',
+          text: '민',
+          title: lot.name,
+          selected: sel,
+          onClick: () => onSelectPin?.({ kind: 'parking', id: lot.id }),
+        });
+        const ov = new maps.CustomOverlay({
+          position: new maps.LatLng(lot.lat, lot.lng),
+          content: dom,
+          yAnchor: 0.5,
+          zIndex: sel ? 19 : 11,
+        });
+        ov.setMap(kakaoMap);
+        kakaoOverlays.push(ov);
+        kakaoOverlayMeta.push({ kind: 'privateParking', lat: lot.lat, lng: lot.lng });
+      }
+
+      for (const lot of currentPublicLots) {
         const sel = currentSelectedPinId === lot.id;
         const dom = buildKakaoMarkerDom({
           className: lot.hasRealtime ? 'pin-parking-rt' : 'pin-parking',
@@ -677,7 +737,7 @@ export function mountInteractiveMap(
       }
     }
 
-    if (currentOrigin && mode === 'explore') {
+    if (currentOrigin && (mode === 'explore' || mode === 'parking')) {
       const originDom = document.createElement('div');
       originDom.className = 'kmap-origin-dot';
       originDom.setAttribute('aria-label', '기준 위치');
@@ -856,7 +916,11 @@ export function mountInteractiveMap(
   svgHost.addEventListener('click', (e) => {
     const pinEl = e.target.closest('[data-map-pin]');
     if (!pinEl) return;
-    const [kind, id] = pinEl.dataset.mapPin.split(':');
+    const rawPin = String(pinEl.dataset.mapPin || '');
+    const sepIdx = rawPin.indexOf(':');
+    if (sepIdx <= 0) return;
+    const kind = rawPin.slice(0, sepIdx);
+    const id = rawPin.slice(sepIdx + 1);
     onSelectPin?.({ kind, id });
   });
 
@@ -1097,14 +1161,20 @@ export function mountInteractiveMap(
 
   function update({
     origin: nextOrigin,
+    publicLots: nextPublicLots,
+    privateLots: nextPrivateLots,
     layers: nextLayers,
     selectedPinId: nextSelectedPinId,
     pickupTime: nextPickupTime,
+    filterByActiveTime: nextFilterByActiveTime,
   } = {}) {
     if (nextOrigin) currentOrigin = nextOrigin;
+    if (Array.isArray(nextPublicLots)) currentPublicLots = nextPublicLots;
+    if (Array.isArray(nextPrivateLots)) currentPrivateLots = nextPrivateLots;
     if (nextLayers) currentLayers = { ...nextLayers };
     if (nextSelectedPinId !== undefined) currentSelectedPinId = nextSelectedPinId;
     if (nextPickupTime) currentPickupTime = nextPickupTime;
+    if (nextFilterByActiveTime !== undefined) currentFilterByActiveTime = Boolean(nextFilterByActiveTime);
     if (engine === 'kakao' && kakaoMap) {
       renderKakaoOverlays();
     } else {
