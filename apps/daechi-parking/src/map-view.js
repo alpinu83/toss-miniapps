@@ -23,6 +23,17 @@ export const SVG_H = 340;
 export const SVG_MIN_ZOOM = 1;
 export const SVG_MAX_ZOOM = 4;
 
+export function isInsideDaechiSvgBounds(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= DAECHI_MAP_BOUNDS.minLat &&
+    lat <= DAECHI_MAP_BOUNDS.maxLat &&
+    lng >= DAECHI_MAP_BOUNDS.minLng &&
+    lng <= DAECHI_MAP_BOUNDS.maxLng
+  );
+}
+
 export function projectCoord(lat, lng) {
   const x = ((lng - DAECHI_MAP_BOUNDS.minLng) / (DAECHI_MAP_BOUNDS.maxLng - DAECHI_MAP_BOUNDS.minLng)) * SVG_W;
   const y = ((DAECHI_MAP_BOUNDS.maxLat - lat) / (DAECHI_MAP_BOUNDS.maxLat - DAECHI_MAP_BOUNDS.minLat)) * SVG_H;
@@ -254,7 +265,7 @@ export function renderDaechiSvgMarkup({
           const color = c.is24h ? '#e11d48' : st.active ? '#f59e0b' : '#94a3b8';
           const fillAlpha = c.is24h ? 'rgba(225,29,72,0.14)' : st.active ? 'rgba(245,158,11,0.12)' : 'rgba(148,163,184,0.10)';
           return `<g class="map-pin" data-map-pin="cctv:${escapeHtml(c.id)}" tabindex="0" role="button" aria-label="${escapeHtml(c.location)}">
-            <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${((sel ? 1.8 : 0.8) * inv).toFixed(2)}" stroke-dasharray="${sel ? 'none' : `${(3 * inv).toFixed(1)} ${(2 * inv).toFixed(1)}`}" />
+            <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${((sel ? 1.8 : 0.8) * inv).toFixed(2)}" stroke-dasharray="${sel ? 'none' : `${(3 * inv).toFixed(1)} ${(2 * inv).toFixed(1)}`}" pointer-events="none" />
             <circle cx="${p.x}" cy="${p.y}" r="${(8.2 * inv).toFixed(2)}" fill="${color}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.3 : 1.3) * inv).toFixed(2)}" />
             <text x="${p.x}" y="${(p.y + 3 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(8 * inv).toFixed(2)}" font-weight="800">${c.is24h ? '24' : 'C'}</text>
           </g>`;
@@ -354,6 +365,14 @@ export function mountInteractiveMap(
 
   let destroyed = false;
   let currentOrigin = origin || { lat: 37.4981, lng: 127.0626 };
+  let targetCenter = {
+    lat: roundCoord5(currentOrigin.lat),
+    lng: roundCoord5(currentOrigin.lng),
+  };
+  let hasExplicitCenter = true;
+  let programmaticMove = false;
+  let programmaticTimer = null;
+  let suppressTapUntil = 0;
   let currentLayers = { ...layers };
   let currentSelectedPinId = selectedPinId;
   let currentPickupTime = pickupTime;
@@ -366,6 +385,30 @@ export function mountInteractiveMap(
     centerLng: currentOrigin.lng,
     zoom: initialZoom,
   });
+
+  function beginProgrammaticMove(durationMs = 320) {
+    programmaticMove = true;
+    if (programmaticTimer) {
+      clearTimeout(programmaticTimer);
+      programmaticTimer = null;
+    }
+    programmaticTimer = setTimeout(() => {
+      programmaticTimer = null;
+      programmaticMove = false;
+    }, durationMs);
+  }
+
+  function clearProgrammaticMove() {
+    if (programmaticTimer) {
+      clearTimeout(programmaticTimer);
+      programmaticTimer = null;
+    }
+    programmaticMove = false;
+  }
+
+  function suppressNextTap(ms = 350) {
+    suppressTapUntil = Date.now() + Math.max(0, Number(ms) || 0);
+  }
 
   // Kakao Map 인스턴스 및 오버레이 관리
   let kakaoInstance = null;
@@ -438,19 +481,26 @@ export function mountInteractiveMap(
   }
 
   function emitCenterCoord() {
-    if (typeof onCenterChange !== 'function') return;
+    if (programmaticMove || typeof onCenterChange !== 'function') return;
     if (engine === 'kakao' && kakaoMap) {
       const c = kakaoMap.getCenter();
-      onCenterChange({ lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) });
+      const coord = { lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) };
+      targetCenter = coord;
+      hasExplicitCenter = false;
+      onCenterChange(coord);
     } else {
-      onCenterChange(getSvgCenterCoord(svgViewport));
+      const coord = getSvgCenterCoord(svgViewport);
+      targetCenter = coord;
+      hasExplicitCenter = false;
+      onCenterChange(coord);
     }
   }
 
   function renderSvg() {
     if (destroyed || !svgHost) return;
+    const svgOrigin = mode === 'picker' ? targetCenter : currentOrigin;
     svgHost.innerHTML = renderDaechiSvgMarkup({
-      origin: currentOrigin,
+      origin: svgOrigin,
       publicLots,
       cctvs,
       roadsideZones,
@@ -614,7 +664,7 @@ export function mountInteractiveMap(
   }
 
   svgHost.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('[data-map-pin]')) return;
+    if (mode !== 'picker' && e.target.closest('[data-map-pin]')) return;
     if (e.button !== undefined && e.button !== 0) return;
     dragState = {
       pointerId: e.pointerId,
@@ -644,7 +694,10 @@ export function mountInteractiveMap(
     const dy = (e.clientY - dragState.lastY) / rect.height;
     dragState.lastX = e.clientX;
     dragState.lastY = e.clientY;
+    clearProgrammaticMove();
     svgViewport = panSvgViewport(svgViewport, dx, dy);
+    targetCenter = getSvgCenterCoord(svgViewport);
+    hasExplicitCenter = false;
     renderSvg();
     emitCenterCoord();
   });
@@ -654,9 +707,12 @@ export function mountInteractiveMap(
     if (!dragState || e.pointerId !== dragState.pointerId) return;
     const wasTap = !dragState.moved;
     dragState = null;
-    if (wasTap && mode === 'picker') {
+    if (wasTap && mode === 'picker' && Date.now() >= suppressTapUntil) {
+      clearProgrammaticMove();
       const coord = clientPointToSvgCoord(e.clientX, e.clientY);
       svgViewport = createSvgViewport({ centerLat: coord.lat, centerLng: coord.lng, zoom: svgViewport.zoom });
+      targetCenter = getSvgCenterCoord(svgViewport);
+      hasExplicitCenter = false;
       renderSvg();
       emitCenterCoord();
     }
@@ -696,7 +752,10 @@ export function mountInteractiveMap(
         const fx = rect.width ? (pinchState.midX - rect.left) / rect.width : 0.5;
         const fy = rect.height ? (pinchState.midY - rect.top) / rect.height : 0.5;
         pinchState.dist = dist;
+        clearProgrammaticMove();
         svgViewport = zoomSvgViewport(svgViewport, factor, fx, fy);
+        targetCenter = getSvgCenterCoord(svgViewport);
+        hasExplicitCenter = false;
         renderSvg();
         emitCenterCoord();
       }
@@ -716,7 +775,10 @@ export function mountInteractiveMap(
       const fx = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
       const fy = rect.height ? (e.clientY - rect.top) / rect.height : 0.5;
       const factor = e.deltaY < 0 ? 1.25 : 0.8;
+      clearProgrammaticMove();
       svgViewport = zoomSvgViewport(svgViewport, factor, fx, fy);
+      targetCenter = getSvgCenterCoord(svgViewport);
+      hasExplicitCenter = false;
       renderSvg();
       emitCenterCoord();
     },
@@ -741,7 +803,10 @@ export function mountInteractiveMap(
         kakaoMap.setLevel(next, { animate: true });
         updateZoomBadge();
       } else {
+        clearProgrammaticMove();
         svgViewport = zoomSvgViewport(svgViewport, dir === 'in' ? 1.4 : 1 / 1.4);
+        targetCenter = getSvgCenterCoord(svgViewport);
+        hasExplicitCenter = false;
         renderSvg();
         emitCenterCoord();
       }
@@ -751,6 +816,9 @@ export function mountInteractiveMap(
     const recenterBtn = e.target.closest('[data-map-recenter]');
     if (recenterBtn) {
       setCenter(currentOrigin.lat, currentOrigin.lng);
+      if (typeof onCenterChange === 'function') {
+        onCenterChange({ lat: roundCoord5(currentOrigin.lat), lng: roundCoord5(currentOrigin.lng) });
+      }
       return;
     }
 
@@ -822,6 +890,7 @@ export function mountInteractiveMap(
       svgHost.hidden = true;
 
       const center = getCurrentCenter();
+      beginProgrammaticMove(320);
       const map = new kakao.maps.Map(kakaoHost, {
         center: new kakao.maps.LatLng(center.lat, center.lng),
         level: initialKakaoLevel,
@@ -835,6 +904,10 @@ export function mountInteractiveMap(
       fallbackReason = '';
 
       if (kakao.maps.event && typeof kakao.maps.event.addListener === 'function') {
+        kakao.maps.event.addListener(map, 'dragstart', () => {
+          clearProgrammaticMove();
+          hasExplicitCenter = false;
+        });
         kakao.maps.event.addListener(map, 'zoom_changed', () => {
           updateZoomBadge();
         });
@@ -846,9 +919,14 @@ export function mountInteractiveMap(
         });
         if (mode === 'picker') {
           kakao.maps.event.addListener(map, 'click', (mouseEvent) => {
+            if (Date.now() < suppressTapUntil) return;
             if (mouseEvent?.latLng) {
-              map.panTo(mouseEvent.latLng);
-              emitCenterCoord();
+              const lat = roundCoord5(mouseEvent.latLng.getLat());
+              const lng = roundCoord5(mouseEvent.latLng.getLng());
+              setCenter(lat, lng);
+              if (typeof onCenterChange === 'function') {
+                onCenterChange({ lat, lng });
+              }
             }
           });
         }
@@ -857,12 +935,13 @@ export function mountInteractiveMap(
       renderStatusBar();
       renderKakaoOverlays();
       updateZoomBadge();
-      emitCenterCoord();
-      // 컨테이너 표시 직후 타일 크기 보정
+      // 컨테이너 표시 직후 타일 크기 보정 (초기 center가 아닌 최신 목표 중심으로 유지)
       setTimeout(() => {
         if (!destroyed && kakaoMap && typeof kakaoMap.relayout === 'function') {
+          const latest = getCurrentCenter();
+          beginProgrammaticMove(250);
           kakaoMap.relayout();
-          kakaoMap.setCenter(new kakao.maps.LatLng(center.lat, center.lng));
+          kakaoMap.setCenter(new kakao.maps.LatLng(latest.lat, latest.lng));
         }
       }, 60);
     } catch (err) {
@@ -877,6 +956,9 @@ export function mountInteractiveMap(
   }
 
   function getCurrentCenter() {
+    if (hasExplicitCenter && Number.isFinite(targetCenter?.lat) && Number.isFinite(targetCenter?.lng)) {
+      return { lat: targetCenter.lat, lng: targetCenter.lng };
+    }
     if (engine === 'kakao' && kakaoMap) {
       const c = kakaoMap.getCenter();
       return { lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) };
@@ -886,29 +968,40 @@ export function mountInteractiveMap(
 
   function setCenter(lat, lng, { kakaoLevel, svgZoom } = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const nextLat = roundCoord5(lat);
+    const nextLng = roundCoord5(lng);
+    targetCenter = { lat: nextLat, lng: nextLng };
+    hasExplicitCenter = true;
+    beginProgrammaticMove(320);
+
     svgViewport = createSvgViewport({
-      centerLat: lat,
-      centerLng: lng,
+      centerLat: nextLat,
+      centerLng: nextLng,
       zoom: svgZoom ?? Math.max(svgViewport.zoom, mode === 'picker' ? 2.2 : 1.8),
     });
     if (engine === 'kakao' && kakaoMap && kakaoInstance) {
-      const pos = new kakaoInstance.maps.LatLng(lat, lng);
-      if (typeof kakaoMap.panTo === 'function') kakaoMap.panTo(pos);
-      else kakaoMap.setCenter(pos);
+      const pos = new kakaoInstance.maps.LatLng(nextLat, nextLng);
+      // setLevel 먼저 → 애니메이션 없는 setCenter 순서로 호출해 이동 끊김과 옛 좌표 덮어쓰기를 방지한다.
       if (Number.isFinite(kakaoLevel) && typeof kakaoMap.setLevel === 'function') {
         kakaoMap.setLevel(kakaoLevel);
+      }
+      if (typeof kakaoMap.setCenter === 'function') {
+        kakaoMap.setCenter(pos);
+      } else if (typeof kakaoMap.panTo === 'function') {
+        kakaoMap.panTo(pos);
       }
       updateZoomBadge();
     } else {
       renderSvg();
     }
-    emitCenterCoord();
   }
 
   function setCrosshairVisible(visible) {
     pickCrosshairVisible = Boolean(visible);
     if (crosshairEl) crosshairEl.hidden = !pickCrosshairVisible;
-    emitCenterCoord();
+    if (typeof onCenterChange === 'function') {
+      onCenterChange(getCurrentCenter());
+    }
   }
 
   function update({
@@ -930,6 +1023,7 @@ export function mountInteractiveMap(
 
   function destroy() {
     destroyed = true;
+    clearProgrammaticMove();
     clearLongPress();
     clearKakaoOverlays();
     kakaoMap = null;
@@ -945,6 +1039,8 @@ export function mountInteractiveMap(
     getFallbackReason: () => fallbackReason,
     getCenter: getCurrentCenter,
     setCenter,
+    suppressNextTap,
+    isProgrammaticMoving: () => programmaticMove,
     setCrosshairVisible,
     update,
     destroy,

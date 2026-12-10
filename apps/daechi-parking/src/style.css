@@ -488,7 +488,7 @@ select:focus {
   user-select: none;
 }
 .map-shell.is-picker .map-canvas-wrap {
-  height: 215px;
+  height: 196px;
 }
 .map-kakao-host[hidden],
 .map-svg-host[hidden],
@@ -674,8 +674,14 @@ select:focus {
   color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
+.picker-guide {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--sub);
+  line-height: 1.4;
+}
 .picker-search-box {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .picker-search-row {
   display: flex;
@@ -769,7 +775,12 @@ select:focus {
   border-radius: 12px;
   background: #f8fafc;
   border: 1px solid var(--line);
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.picker-coord-bar.is-updated {
+  background: #e8f3ff;
+  border-color: #93c5fd;
 }
 .picker-coord-label {
   display: block;
@@ -777,9 +788,12 @@ select:focus {
   color: var(--sub);
 }
 .picker-coord-bar strong {
-  font-size: 13px;
+  font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   color: var(--text);
+}
+.picker-coord-bar.is-updated strong {
+  color: var(--blue-dark);
 }
 .map-road-label {
   fill: #475569;
@@ -938,7 +952,62 @@ select:focus {
   border-radius: 22px 22px 0 0;
   padding: 20px 18px calc(20px + env(safe-area-inset-bottom));
   max-height: 88vh;
+  max-height: 88dvh;
   overflow-y: auto;
+}
+.sheet.sheet-picker {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  max-height: 90vh;
+  max-height: 90dvh;
+}
+.sheet-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 18px 10px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.sheet-header h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.sheet-close-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: #f2f4f6;
+  color: var(--sub);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 18px 14px;
+}
+.sheet-footer {
+  flex: 0 0 auto;
+  padding: 10px 18px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: #fff;
+  box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.06);
+}
+.sheet-footer .sheet-actions {
+  margin-top: 0;
 }
 .sheet h2 {
   margin: 0 0 8px;

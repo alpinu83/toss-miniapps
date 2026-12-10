@@ -35,7 +35,7 @@ import {
   toggleFavoritePublic,
   toggleFavoriteKakao,
 } from './store.js';
-import { mountInteractiveMap } from './map-view.js';
+import { mountInteractiveMap, isInsideDaechiSvgBounds } from './map-view.js';
 
 const view = document.getElementById('view');
 const META = dataset.meta;
@@ -171,13 +171,14 @@ function closeSheet() {
   syncBackHandler();
 }
 
-function openSheet(html, onSubmit) {
+function openSheet(html, onSubmit, { sheetClass = '' } = {}) {
   closeSheet();
   sheetOpen = true;
   const wrap = document.createElement('div');
   wrap.id = 'sheet';
   wrap.className = 'sheet-backdrop';
-  wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+  const cls = sheetClass ? `sheet ${sheetClass}` : 'sheet';
+  wrap.innerHTML = `<div class="${cls}" role="dialog" aria-modal="true">${html}</div>`;
   document.body.appendChild(wrap);
   wrap.addEventListener('click', (e) => {
     if (e.target === wrap || e.target.closest('[data-close-sheet]')) closeSheet();
@@ -197,9 +198,15 @@ function openSheet(html, onSubmit) {
 }
 
 function openAcademySheet(prefill = {}) {
-  const initialLat = Number.isFinite(prefill.lat) ? roundCoord5(prefill.lat) : state.myAcademy.lat;
-  const initialLng = Number.isFinite(prefill.lng) ? roundCoord5(prefill.lng) : state.myAcademy.lng;
+  const savedLat = roundCoord5(state.myAcademy.lat);
+  const savedLng = roundCoord5(state.myAcademy.lng);
+  const initialLat = Number.isFinite(prefill.lat) ? roundCoord5(prefill.lat) : savedLat;
+  const initialLng = Number.isFinite(prefill.lng) ? roundCoord5(prefill.lng) : savedLng;
   let pickedCoord = { lat: initialLat, lng: initialLng };
+  const prefillChanged =
+    Number.isFinite(prefill.lat) &&
+    Number.isFinite(prefill.lng) &&
+    (initialLat !== savedLat || initialLng !== savedLng);
   // 위치 검색 결과는 시트 세션 메모리에만 유지하며 기기 저장소에 절대 저장하지 않는다.
   let locationResults = [];
   let locationSearchSeq = 0;
@@ -209,60 +216,73 @@ function openAcademySheet(prefill = {}) {
       `<button type="button" class="pill soft" data-jump-lat="${h.lat}" data-jump-lng="${h.lng}">${escapeHtml(h.shortLabel)}</button>`,
   ).join('');
 
+  const quickTimeButtonsHtml = ['19:00', '20:00', '21:50', '22:00']
+    .map(
+      (t) =>
+        `<button type="button" class="pill soft${state.myAcademy.pickupTime === t ? ' on' : ''}" data-quick-time="${t}">${t}</button>`,
+    )
+    .join('');
+
   const wrap = openSheet(
-    `<h2>내 학원 위치 · 하원 시간 정하기</h2>
-     <p style="margin:0 0 10px;font-size:13px;color:var(--sub)">
-       지도에서 가운데 핀을 옮기거나 길게 눌러 위치를 찍고, 또는 학원·건물·주소를 검색해 좌표를 고르세요.
-     </p>
-
-     <div class="picker-search-box">
-       <div class="picker-search-row">
-         <input id="locationSearchInput" type="search" maxlength="60" placeholder="학원·건물·주소 검색 (예: 은마상가, 도곡로 450)" aria-label="학원 건물 주소 위치 검색" autocomplete="off" />
-         <button type="button" class="btn tonal sm" id="locationSearchBtn">검색</button>
-       </div>
-       <div id="locationSearchStatus" class="picker-search-status" aria-live="polite"></div>
-       <ul id="locationSearchResults" class="picker-results-list" hidden></ul>
+    `<div class="sheet-header">
+       <h2>내 학원 위치 · 하원 시간 정하기</h2>
+       <button type="button" class="sheet-close-btn" data-close-sheet aria-label="닫기">✕</button>
      </div>
 
-     <div class="picker-quick-row" aria-label="대치동 빠른 이동">
-       <span class="picker-quick-label">빠른 이동</span>
-       <div class="seg-row" style="margin-top:0">${quickChipsHtml}</div>
-     </div>
-
-     <div id="academyPickerMap" class="picker-map-host"></div>
-
-     <div class="picker-coord-bar">
-       <div>
-         <span class="picker-coord-label">선택한 위치 좌표 (소수 5자리)</span>
-         <strong id="pickedCoordText">${formatCoordPair(pickedCoord.lat, pickedCoord.lng)}</strong>
-       </div>
-       <button type="button" class="btn tonal sm" id="confirmCenterPinBtn">여기로 정하기</button>
-     </div>
-
-     <form id="academyForm">
-       <label class="field">
-         <span>학원 이름 (직접 입력 · 선택)</span>
-         <input name="name" maxlength="30" value="${escapeHtml(state.myAcademy.name)}" placeholder="예) 대치 ○○수학학원" />
-       </label>
-       <label class="field">
-         <span>하원 예정 시간</span>
-         <input type="time" name="pickupTime" value="${escapeHtml(state.myAcademy.pickupTime)}" required />
-       </label>
-       <div class="seg-row" style="margin:0 0 10px">
-         <button type="button" class="pill soft" data-quick-time="19:00">19:00</button>
-         <button type="button" class="pill soft" data-quick-time="20:00">20:00</button>
-         <button type="button" class="pill soft" data-quick-time="21:50">21:50</button>
-         <button type="button" class="pill soft" data-quick-time="22:00">22:00</button>
-       </div>
-       <p class="disclaimer">
-         사용자가 직접 고른 위치 좌표와 직접 입력한 학원 이름만 기기에 저장하며, 위치 권한(GPS)은 요청하지 않아요.
-         카카오 장소 검색 결과 원본(이름·주소 묶음)은 저장하지 않아요.
+     <div class="sheet-body" id="academySheetBody">
+       <p class="picker-guide">
+         학원·건물·주소를 검색해 고르거나 지도에서 위치를 옮긴 뒤 아래 <strong>이 위치로 저장</strong>을 누르세요.
        </p>
+
+       <div class="picker-search-box">
+         <div class="picker-search-row">
+           <input id="locationSearchInput" type="search" maxlength="60" placeholder="학원·건물·주소 검색 (예: 은마상가, 도곡로 450)" aria-label="학원 건물 주소 위치 검색" autocomplete="off" />
+           <button type="button" class="btn tonal sm" id="locationSearchBtn">검색</button>
+         </div>
+         <div id="locationSearchStatus" class="picker-search-status" aria-live="polite"></div>
+         <ul id="locationSearchResults" class="picker-results-list" hidden></ul>
+       </div>
+
+       <div class="picker-coord-bar${prefillChanged ? ' is-updated' : ''}" id="pickerCoordBar">
+         <div>
+           <span class="picker-coord-label">선택한 위치 좌표 (소수 5자리)</span>
+           <strong id="pickedCoordText">${formatCoordPair(pickedCoord.lat, pickedCoord.lng)}</strong>
+         </div>
+         <span class="badge ${prefillChanged ? 'realtime' : 'public'}" id="pickedCoordBadge">${prefillChanged ? '변경됨 · 저장 대기' : '현재 기준 위치'}</span>
+       </div>
+
+       <div class="picker-quick-row" aria-label="대치동 빠른 이동">
+         <span class="picker-quick-label">빠른 이동</span>
+         <div class="seg-row" style="margin-top:0">${quickChipsHtml}</div>
+       </div>
+
+       <div id="academyPickerMap" class="picker-map-host"></div>
+
+       <form id="academyForm">
+         <label class="field">
+           <span>학원 이름 (직접 입력 · 선택)</span>
+           <input name="name" maxlength="30" value="${escapeHtml(state.myAcademy.name)}" placeholder="예) 대치 ○○수학학원 (비워도 저장돼요)" />
+         </label>
+         <label class="field">
+           <span>하원 예정 시간</span>
+           <input type="time" name="pickupTime" value="${escapeHtml(state.myAcademy.pickupTime)}" required />
+         </label>
+         <div class="seg-row" id="quickTimeRow" style="margin:0 0 10px">
+           ${quickTimeButtonsHtml}
+         </div>
+         <p class="disclaimer">
+           사용자가 직접 고른 위치 좌표와 직접 입력한 학원 이름만 기기에 저장하며, 위치 권한(GPS)은 요청하지 않아요.
+           카카오 장소 검색 결과 원본(이름·주소 묶음)은 저장하지 않아요.
+         </p>
+       </form>
+     </div>
+
+     <div class="sheet-footer">
        <div class="sheet-actions">
          <button type="button" class="btn ghost" data-close-sheet>취소</button>
-         <button type="submit" class="btn primary">이 위치로 저장</button>
+         <button type="button" class="btn primary" id="saveAcademyBtn">이 위치로 저장</button>
        </div>
-     </form>`,
+     </div>`,
     (form) => {
       const fd = new FormData(form);
       // 카카오 검색 결과 원본은 절대 전달·저장하지 않고, 사용자가 고른 좌표(소수 5자리)와 직접 적은 이름만 저장한다.
@@ -277,19 +297,39 @@ function openAcademySheet(prefill = {}) {
       refreshKakaoPrivateLots();
       return true;
     },
+    { sheetClass: 'sheet-picker' },
   );
 
+  const sheetBodyEl = wrap.querySelector('#academySheetBody');
+  const coordBarEl = wrap.querySelector('#pickerCoordBar');
   const coordTextEl = wrap.querySelector('#pickedCoordText');
+  const coordBadgeEl = wrap.querySelector('#pickedCoordBadge');
   const searchInputEl = wrap.querySelector('#locationSearchInput');
   const searchStatusEl = wrap.querySelector('#locationSearchStatus');
   const searchResultsEl = wrap.querySelector('#locationSearchResults');
   const pickerMapHost = wrap.querySelector('#academyPickerMap');
+  const academyFormEl = wrap.querySelector('#academyForm');
+  const pickupTimeInputEl = wrap.querySelector('input[name="pickupTime"]');
+
+  function syncQuickTimeHighlight(val) {
+    wrap.querySelectorAll('[data-quick-time]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.quickTime === val);
+    });
+  }
 
   function updatePickedCoord(nextLat, nextLng, noticeText = '') {
     if (!Number.isFinite(nextLat) || !Number.isFinite(nextLng)) return;
     pickedCoord = { lat: roundCoord5(nextLat), lng: roundCoord5(nextLng) };
+    const changed = pickedCoord.lat !== savedLat || pickedCoord.lng !== savedLng;
     if (coordTextEl) {
       coordTextEl.textContent = formatCoordPair(pickedCoord.lat, pickedCoord.lng);
+    }
+    if (coordBarEl) {
+      coordBarEl.classList.toggle('is-updated', changed);
+    }
+    if (coordBadgeEl) {
+      coordBadgeEl.className = `badge ${changed ? 'realtime' : 'public'}`;
+      coordBadgeEl.textContent = changed ? '변경됨 · 저장 대기' : '현재 기준 위치';
     }
     if (noticeText && searchStatusEl) {
       searchStatusEl.textContent = noticeText;
@@ -312,7 +352,7 @@ function openAcademySheet(prefill = {}) {
     },
     onLongPressCoord: (coord) => {
       pickerMap?.setCenter(coord.lat, coord.lng);
-      updatePickedCoord(coord.lat, coord.lng, '길게 누른 지점으로 핀을 옮겼어요.');
+      updatePickedCoord(coord.lat, coord.lng, '길게 누른 지점으로 핀을 옮겼어요. 아래 "이 위치로 저장"을 눌러 적용하세요.');
     },
   });
 
@@ -346,6 +386,11 @@ function openAcademySheet(prefill = {}) {
         searchStatusEl.className = 'picker-search-status';
       }
       return;
+    }
+
+    // 모바일 WebView에서 검색 실행 시 소프트 키보드를 내려 결과 목록과 저장 버튼이 가려지지 않게 함
+    if (searchInputEl && typeof searchInputEl.blur === 'function') {
+      searchInputEl.blur();
     }
 
     const seq = ++locationSearchSeq;
@@ -385,6 +430,12 @@ function openAcademySheet(prefill = {}) {
     }
   }
 
+  // 결과 목록 터치/포인터 이벤트가 아래 지도나 백드롭으로 전파되지 않도록 격리
+  if (searchResultsEl) {
+    searchResultsEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    searchResultsEl.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+  }
+
   // 한글 IME 조합 보호 컨트롤러 (검색창 입력 시 조합 깨짐 방지)
   let composingLocation = false;
   if (searchInputEl) {
@@ -402,7 +453,22 @@ function openAcademySheet(prefill = {}) {
     });
   }
 
+  if (pickupTimeInputEl) {
+    pickupTimeInputEl.addEventListener('input', () => syncQuickTimeHighlight(pickupTimeInputEl.value));
+    pickupTimeInputEl.addEventListener('change', () => syncQuickTimeHighlight(pickupTimeInputEl.value));
+  }
+
   wrap.addEventListener('click', (e) => {
+    const saveBtn = e.target.closest('#saveAcademyBtn');
+    if (saveBtn && academyFormEl) {
+      if (typeof academyFormEl.requestSubmit === 'function') {
+        academyFormEl.requestSubmit();
+      } else {
+        academyFormEl.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
+
     const searchBtn = e.target.closest('#locationSearchBtn');
     if (searchBtn) {
       runLocationSearch(searchInputEl?.value || '');
@@ -411,18 +477,29 @@ function openAcademySheet(prefill = {}) {
 
     const pickIdxBtn = e.target.closest('[data-pick-result-idx]');
     if (pickIdxBtn) {
+      e.stopPropagation();
       const idx = Number(pickIdxBtn.dataset.pickResultIdx);
       const item = locationResults[idx];
       if (item && Number.isFinite(item.lat) && Number.isFinite(item.lng)) {
+        if (searchInputEl && typeof searchInputEl.blur === 'function') {
+          searchInputEl.blur();
+        }
+        pickerMap?.suppressNextTap(350);
         pickerMap?.setCenter(item.lat, item.lng, { kakaoLevel: 3, svgZoom: 2.6 });
+        const outsideFallbackSvg =
+          pickerMap?.getEngine() !== 'kakao' && !isInsideDaechiSvgBounds(item.lat, item.lng);
+        const coordText = formatCoordPair(roundCoord5(item.lat), roundCoord5(item.lng));
         updatePickedCoord(
           item.lat,
           item.lng,
-          '검색한 위치 좌표로 지도를 옮겼어요. 학원 이름은 직접 입력해 저장해 주세요.',
+          outsideFallbackSvg
+            ? `선택한 좌표(${coordText})로 지정했어요 (예비 지도 표시 범위 밖 · 좌표는 그대로 저장돼요). 아래 "이 위치로 저장"을 눌러 주세요.`
+            : `선택한 좌표(${coordText})로 지도를 옮겼어요. 아래 "이 위치로 저장"을 누르면 바로 적용돼요.`,
         );
         // 선택 즉시 임시 검색 목록 정리
         locationResults = [];
         renderLocationResults();
+        if (sheetBodyEl) sheetBodyEl.scrollTop = 0;
       }
       return;
     }
@@ -431,22 +508,22 @@ function openAcademySheet(prefill = {}) {
     if (jumpBtn) {
       const lat = Number(jumpBtn.dataset.jumpLat);
       const lng = Number(jumpBtn.dataset.jumpLng);
+      pickerMap?.suppressNextTap(300);
       pickerMap?.setCenter(lat, lng, { kakaoLevel: 3, svgZoom: 2.2 });
-      updatePickedCoord(lat, lng, `${jumpBtn.textContent.trim()} 주변으로 지도를 옮겼어요.`);
-      return;
-    }
-
-    const confirmCenterBtn = e.target.closest('#confirmCenterPinBtn');
-    if (confirmCenterBtn) {
-      const c = pickerMap?.getCenter() || pickedCoord;
-      updatePickedCoord(c.lat, c.lng, `가운데 핀 좌표(${formatCoordPair(c.lat, c.lng)})로 지정했어요.`);
+      updatePickedCoord(
+        lat,
+        lng,
+        `${jumpBtn.textContent.trim()} 주변으로 지도를 옮겼어요. 아래 "이 위치로 저장"을 누르면 바로 적용돼요.`,
+      );
       return;
     }
 
     const qbtn = e.target.closest('[data-quick-time]');
     if (qbtn) {
-      const input = wrap.querySelector('input[name="pickupTime"]');
-      if (input) input.value = qbtn.dataset.quickTime;
+      if (pickupTimeInputEl) {
+        pickupTimeInputEl.value = qbtn.dataset.quickTime;
+        syncQuickTimeHighlight(qbtn.dataset.quickTime);
+      }
     }
   });
 
@@ -614,6 +691,12 @@ function renderKakaoStatusBanner(kakaoShownCount) {
   `;
 }
 
+function getSavedOnlyKakaoFavorites() {
+  if (filter !== 'favorite') return [];
+  const liveKakaoIds = new Set(kakaoLivePlaces.map((k) => String(k.placeId)));
+  return state.favoriteKakaoPlaces.filter((f) => !liveKakaoIds.has(f.placeId));
+}
+
 function renderParkingResultsInner(lots) {
   const rows = lots
     .map((lot) => {
@@ -660,14 +743,10 @@ function renderParkingResultsInner(lots) {
     .join('');
 
   // 즐겨찾기에 저장된 카카오 placeId 중 현재 세션 검색에 없는 항목은 ID + place_url 링크만 안전하게 표시
-  const liveKakaoIds = new Set(kakaoLivePlaces.map((k) => String(k.placeId)));
-  const savedOnlyKakao =
-    filter === 'favorite'
-      ? state.favoriteKakaoPlaces.filter((f) => !liveKakaoIds.has(f.placeId))
-      : [];
+  const savedOnlyKakao = getSavedOnlyKakaoFavorites();
 
   const savedOnlyKakaoHtml = savedOnlyKakao.length
-    ? `<div class="disclaimer" style="margin-top:10px">
+    ? `<div class="disclaimer" style="margin-top:${lots.length ? '10px' : '0'}">
         <strong>저장된 민영 주차장 링크 (카카오 정책상 ID·URL만 보관)</strong>
         <ul class="list" style="margin-top:6px">
           ${savedOnlyKakao
@@ -683,17 +762,18 @@ function renderParkingResultsInner(lots) {
     : '';
 
   return `
-    ${lots.length ? `<ul class="list">${rows}</ul>` : '<p class="empty">조건에 맞는 주차장이 없어요.</p>'}
+    ${lots.length ? `<ul class="list">${rows}</ul>` : savedOnlyKakao.length ? '' : '<p class="empty">조건에 맞는 주차장이 없어요.</p>'}
     ${savedOnlyKakaoHtml}
   `;
 }
 
 function updateParkingDynamicSections() {
   const lots = getMergedLots();
+  const savedOnlyKakaoCount = getSavedOnlyKakaoFavorites().length;
   const kakaoShownCount = lots.filter((x) => x.kind === 'kakao').length;
 
   const badgeEl = document.getElementById('parkingCountBadge');
-  if (badgeEl) badgeEl.textContent = `${lots.length}곳`;
+  if (badgeEl) badgeEl.textContent = `${lots.length + savedOnlyKakaoCount}곳`;
 
   const statusEl = document.getElementById('kakaoStatusBox');
   if (statusEl) statusEl.innerHTML = renderKakaoStatusBanner(kakaoShownCount);
@@ -715,15 +795,20 @@ function updateParkingDynamicSections() {
 function renderParkingTab() {
   const origin = getOrigin();
   const lots = getMergedLots();
+  const savedOnlyKakaoCount = getSavedOnlyKakaoFavorites().length;
   const kakaoShownCount = lots.filter((x) => x.kind === 'kakao').length;
 
-  const roadsideRows = ROADSIDE_ZONES.map((z) => {
-    const dist = haversineMeters(origin.lat, origin.lng, z.lat, z.lng);
+  const sortedRoadsideZones = ROADSIDE_ZONES.map((z) => ({
+    ...z,
+    distance: haversineMeters(origin.lat, origin.lng, z.lat, z.lng),
+  })).sort((a, b) => a.distance - b.distance);
+
+  const roadsideRows = sortedRoadsideZones.map((z) => {
     const evalRes = evaluateRoadsideZone(z, origin.pickupTime);
     return `<li class="lot-item">
       <div class="lot-top">
         <p class="lot-name">${escapeHtml(z.name)}</p>
-        <span class="lot-dist">${formatDistance(dist)}</span>
+        <span class="lot-dist">${formatDistance(z.distance)}</span>
       </div>
       <div class="badges">
         <span class="badge ${evalRes.allowedNow ? 'realtime' : 'amber'}">${
@@ -742,7 +827,7 @@ function renderParkingTab() {
     <section class="card">
       <div class="card-head">
         <h2>학원가 합법 주차장 검색</h2>
-        <span class="badge" id="parkingCountBadge">${lots.length}곳</span>
+        <span class="badge" id="parkingCountBadge">${lots.length + savedOnlyKakaoCount}곳</span>
       </div>
       <input id="searchInput" type="search" value="${escapeHtml(searchQuery)}" placeholder="주차장 이름, 도로명, 대치동 지번 검색" aria-label="주차장 검색" autocomplete="off" />
       <div class="seg-row" id="parkingFilterRow" role="group" aria-label="주차장 필터">

@@ -215,6 +215,7 @@ export function loadKakaoMapSdk({
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        sdkPromise = null;
         resolve(val);
       };
       const finishReject = (err) => {
