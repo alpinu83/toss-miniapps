@@ -1,55 +1,184 @@
-// 대치동 학원가 인터랙티브 SVG 지도 (외부 지도 키 없이도 100% 즉시 렌더링)
-// 공영주차장(P), 단속 CCTV(24시간/일반 + 100m 반경), 길가 허용 구역, 내 학원 위치를 위경도 투영으로 표시한다.
-import { escapeHtml } from './platform.js';
+// 대치동 학원가 듀얼 엔진 인터랙티브 지도:
+// 1) 우선 엔진: 카카오 지도 JS SDK (kakao.maps.Map) — 실제 도로/건물 타일, 핀치 줌·드래그 이동, +/- 버튼, 마커·100m 반경 원
+// 2) 예비 엔진: 고품질 확대·이동 SVG 지도 (1x~4x 줌, +/- 버튼, 두 손가락 핀치 줌, 드래그 이동, 길게 누르기)
+//    — 토스 WebView 등에서 SDK 로드 실패·키 미설정 시에도 빈 화면 없이 즉시 동작하며 이유 코드를 표시한다.
+
 import { evaluateCctvStatus } from './parking-logic.js';
+import { getKakaoJsKey, loadKakaoMapSdk } from './kakao-places.js';
+import { GANGNAM_BOUNDS, roundCoord5 } from './store.js';
 
-const BOUNDS = {
-  minLat: 37.4928,
-  maxLat: 37.5052,
-  minLng: 127.0508,
-  maxLng: 127.0752,
-};
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
 
-const W = 400;
-const H = 290;
+export const DAECHI_MAP_BOUNDS = Object.freeze({
+  minLat: 37.4915,
+  maxLat: 37.5065,
+  minLng: 127.0495,
+  maxLng: 127.0765,
+});
+
+export const SVG_W = 440;
+export const SVG_H = 340;
+export const SVG_MIN_ZOOM = 1;
+export const SVG_MAX_ZOOM = 4;
 
 export function projectCoord(lat, lng) {
-  const x = ((lng - BOUNDS.minLng) / (BOUNDS.maxLng - BOUNDS.minLng)) * W;
-  const y = ((BOUNDS.maxLat - lat) / (BOUNDS.maxLat - BOUNDS.minLat)) * H;
+  const x = ((lng - DAECHI_MAP_BOUNDS.minLng) / (DAECHI_MAP_BOUNDS.maxLng - DAECHI_MAP_BOUNDS.minLng)) * SVG_W;
+  const y = ((DAECHI_MAP_BOUNDS.maxLat - lat) / (DAECHI_MAP_BOUNDS.maxLat - DAECHI_MAP_BOUNDS.minLat)) * SVG_H;
   return {
-    x: Math.max(14, Math.min(W - 14, Math.round(x * 10) / 10)),
-    y: Math.max(14, Math.min(H - 14, Math.round(y * 10) / 10)),
+    x: Math.max(8, Math.min(SVG_W - 8, Math.round(x * 10) / 10)),
+    y: Math.max(8, Math.min(SVG_H - 8, Math.round(y * 10) / 10)),
   };
 }
 
-// 100m를 대치동 위도(37.5도) 기준 SVG 픽셀 반경으로 근사 변환
-function metersToSvgRadius(meters) {
-  const latSpanMeters = (BOUNDS.maxLat - BOUNDS.minLat) * 111000;
-  return Math.max(8, Math.round((meters / latSpanMeters) * H * 10) / 10);
+export function unprojectSvgPoint(x, y) {
+  const rawLng =
+    DAECHI_MAP_BOUNDS.minLng + (x / SVG_W) * (DAECHI_MAP_BOUNDS.maxLng - DAECHI_MAP_BOUNDS.minLng);
+  const rawLat =
+    DAECHI_MAP_BOUNDS.maxLat - (y / SVG_H) * (DAECHI_MAP_BOUNDS.maxLat - DAECHI_MAP_BOUNDS.minLat);
+  const clampedLat = Math.max(GANGNAM_BOUNDS.minLat, Math.min(GANGNAM_BOUNDS.maxLat, rawLat));
+  const clampedLng = Math.max(GANGNAM_BOUNDS.minLng, Math.min(GANGNAM_BOUNDS.maxLng, rawLng));
+  return {
+    lat: roundCoord5(clampedLat),
+    lng: roundCoord5(clampedLng),
+  };
 }
 
-const ROADS = [
-  // 도곡로 (한티역 -> 은마사거리 -> 학여울 방면)
-  { name: '도곡로', points: [[37.4960, 127.0510], [37.4981, 127.0626], [37.4995, 127.0745]] },
-  // 남부순환로 (대치역 -> 학여울역)
-  { name: '남부순환로', points: [[37.4936, 127.0515], [37.4946, 127.0636], [37.4967, 127.0748]] },
-  // 선릉로 (한티역 남북)
-  { name: '선릉로', points: [[37.5048, 127.0515], [37.4962, 127.0529], [37.4930, 127.0537]] },
-  // 삼성로 (대치사거리 -> 은마사거리 -> 대치역)
-  { name: '삼성로', points: [[37.5048, 127.0598], [37.4981, 127.0626], [37.4932, 127.0642]] },
-  // 영동대로 (동측 남북)
-  { name: '영동대로', points: [[37.5048, 127.0690], [37.4967, 127.0706], [37.4930, 127.0718]] },
+export function createSvgViewport({ centerLat, centerLng, zoom = 1 } = {}) {
+  const z = Math.max(SVG_MIN_ZOOM, Math.min(SVG_MAX_ZOOM, Number(zoom) || 1));
+  const p = Number.isFinite(centerLat) && Number.isFinite(centerLng)
+    ? projectCoord(centerLat, centerLng)
+    : { x: SVG_W / 2, y: SVG_H / 2 };
+  return clampSvgViewport({ cx: p.x, cy: p.y, zoom: z });
+}
+
+export function clampSvgViewport(vp) {
+  const zoom = Math.max(SVG_MIN_ZOOM, Math.min(SVG_MAX_ZOOM, Number(vp?.zoom) || 1));
+  const halfW = SVG_W / (2 * zoom);
+  const halfH = SVG_H / (2 * zoom);
+  const cx = Math.max(halfW, Math.min(SVG_W - halfW, Number.isFinite(vp?.cx) ? vp.cx : SVG_W / 2));
+  const cy = Math.max(halfH, Math.min(SVG_H - halfH, Number.isFinite(vp?.cy) ? vp.cy : SVG_H / 2));
+  return {
+    cx: Math.round(cx * 100) / 100,
+    cy: Math.round(cy * 100) / 100,
+    zoom: Math.round(zoom * 100) / 100,
+  };
+}
+
+export function zoomSvgViewport(vp, factor, focalRatioX = 0.5, focalRatioY = 0.5) {
+  const cur = clampSvgViewport(vp);
+  const nextZoom = Math.max(SVG_MIN_ZOOM, Math.min(SVG_MAX_ZOOM, cur.zoom * factor));
+  const curW = SVG_W / cur.zoom;
+  const curH = SVG_H / cur.zoom;
+  const nextW = SVG_W / nextZoom;
+  const nextH = SVG_H / nextZoom;
+  const fx = cur.cx - curW / 2 + focalRatioX * curW;
+  const fy = cur.cy - curH / 2 + focalRatioY * curH;
+  const nextCx = fx + (0.5 - focalRatioX) * nextW;
+  const nextCy = fy + (0.5 - focalRatioY) * nextH;
+  return clampSvgViewport({ cx: nextCx, cy: nextCy, zoom: nextZoom });
+}
+
+export function panSvgViewport(vp, dxRatio, dyRatio) {
+  const cur = clampSvgViewport(vp);
+  const viewW = SVG_W / cur.zoom;
+  const viewH = SVG_H / cur.zoom;
+  return clampSvgViewport({
+    cx: cur.cx - dxRatio * viewW,
+    cy: cur.cy - dyRatio * viewH,
+    zoom: cur.zoom,
+  });
+}
+
+export function getSvgViewBox(vp) {
+  const cur = clampSvgViewport(vp);
+  const w = SVG_W / cur.zoom;
+  const h = SVG_H / cur.zoom;
+  const x = cur.cx - w / 2;
+  const y = cur.cy - h / 2;
+  return `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`;
+}
+
+export function getSvgCenterCoord(vp) {
+  const cur = clampSvgViewport(vp);
+  return unprojectSvgPoint(cur.cx, cur.cy);
+}
+
+export function describeMapStatus(mode, reason = '') {
+  if (mode === 'kakao') {
+    return {
+      tone: 'ok',
+      text: '카카오맵 실제 지도',
+      detail: '두 손가락 확대·축소, 끌어 이동, +/- 버튼을 지원해요.',
+      code: '',
+      showRetry: false,
+    };
+  }
+  if (mode === 'loading') {
+    return {
+      tone: 'info',
+      text: '카카오맵 실제 지도 불러오는 중…',
+      detail: '불러오는 동안에도 확대·이동 가능한 예비 지도를 바로 볼 수 있어요.',
+      code: '',
+      showRetry: false,
+    };
+  }
+  const code = reason || 'sdk-load-failed';
+  const showRetry = code !== 'no-key';
+  return {
+    tone: code === 'no-key' ? 'muted' : 'warn',
+    text: '예비 확대 지도로 표시 중이에요',
+    detail:
+      code === 'no-key'
+        ? '카카오 지도 키가 설정되지 않아 확대·이동 가능한 예비 지도를 보여 드려요.'
+        : '현재 화면(WebView/네트워크)에서 카카오 지도 SDK를 열지 못해 확대·이동 가능한 예비 지도로 전환했어요.',
+    code,
+    showRetry,
+  };
+}
+
+// 100m를 대치동 위도(37.5도) 기준 SVG 픽셀 반경으로 변환
+function metersToSvgRadius(meters) {
+  const latSpanMeters = (DAECHI_MAP_BOUNDS.maxLat - DAECHI_MAP_BOUNDS.minLat) * 111000;
+  return Math.max(8, Math.round((meters / latSpanMeters) * SVG_H * 10) / 10);
+}
+
+const PARKS = [
+  // 양재천 남단 녹지
+  { points: [[37.4926, 127.0500], [37.4938, 127.0645], [37.4959, 127.0758], [37.4918, 127.0758], [37.4916, 127.0500]], label: '양재천' },
+  // 한티근린공원 인근
+  { points: [[37.4990, 127.0535], [37.5008, 127.0558], [37.4992, 127.0570], [37.4978, 127.0550]], label: '' },
+];
+
+const SECONDARY_ROADS = [
+  // 학원가 이면도로 격자 (도곡로·삼성로·선릉로 사이)
+  [[37.5015, 127.0518], [37.5023, 127.0610], [37.5030, 127.0695]],
+  [[37.4998, 127.0522], [37.5005, 127.0617], [37.5012, 127.0700]],
+  [[37.4955, 127.0545], [37.4963, 127.0631], [37.4976, 127.0715]],
+  [[37.5045, 127.0558], [37.4972, 127.0574], [37.4932, 127.0585]],
+  [[37.5045, 127.0648], [37.4986, 127.0663], [37.4945, 127.0675]],
+];
+
+const ARTERIAL_ROADS = [
+  { name: '테헤란로', points: [[37.5044, 127.0496], [37.5056, 127.0598], [37.5062, 127.0720]] },
+  { name: '도곡로', points: [[37.4957, 127.0496], [37.4981, 127.0626], [37.4997, 127.0762]] },
+  { name: '남부순환로', points: [[37.4932, 127.0496], [37.4946, 127.0636], [37.4969, 127.0762]] },
+  { name: '선릉로', points: [[37.5062, 127.0511], [37.4962, 127.0529], [37.4918, 127.0539]] },
+  { name: '삼성로', points: [[37.5062, 127.0595], [37.4981, 127.0626], [37.4920, 127.0645]] },
+  { name: '영동대로', points: [[37.5062, 127.0687], [37.4967, 127.0706], [37.4918, 127.0721]] },
 ];
 
 const LANDMARKS = [
-  { label: '한티역', lat: 37.4962, lng: 127.0529 },
-  { label: '은마사거리', lat: 37.4981, lng: 127.0626 },
-  { label: '대치역', lat: 37.4946, lng: 127.0636 },
-  { label: '대치사거리', lat: 37.5038, lng: 127.0604 },
-  { label: '학여울역', lat: 37.4967, lng: 127.0706 },
+  { label: '한티역', lat: 37.4962, lng: 127.0529, isStation: true },
+  { label: '은마사거리', lat: 37.4981, lng: 127.0626, isStation: false },
+  { label: '대치역', lat: 37.4946, lng: 127.0636, isStation: true },
+  { label: '대치사거리', lat: 37.5038, lng: 127.0604, isStation: false },
+  { label: '학여울역', lat: 37.4967, lng: 127.0706, isStation: true },
+  { label: '도곡역', lat: 37.4919, lng: 127.0553, isStation: true },
 ];
 
-export function renderDaechiMap({
+export function renderDaechiSvgMarkup({
   origin,
   publicLots = [],
   cctvs = [],
@@ -57,24 +186,48 @@ export function renderDaechiMap({
   pickupTime = '21:50',
   layers = { cctv: true, parking: true, roadside: true },
   selectedPinId = null,
+  viewport = null,
 }) {
+  const vp = clampSvgViewport(viewport || createSvgViewport({ centerLat: origin?.lat, centerLng: origin?.lng, zoom: 1 }));
+  const viewBox = getSvgViewBox(vp);
+  const inv = 1 / Math.pow(vp.zoom, 0.55);
   const r100 = metersToSvgRadius(100);
 
-  const roadLines = ROADS.map((road) => {
+  const parkPolys = PARKS.map((pk) => {
+    const pts = pk.points.map(([lat, lng]) => {
+      const p = projectCoord(lat, lng);
+      return `${p.x},${p.y}`;
+    });
+    const mid = projectCoord(pk.points[1][0], pk.points[1][1]);
+    return `<polygon points="${pts.join(' ')}" fill="#ddf3e7" opacity="0.85" />
+      ${pk.label ? `<text x="${mid.x}" y="${mid.y + 11 * inv}" font-size="${(8 * inv).toFixed(2)}" fill="#2b7a55" font-weight="600">${escapeHtml(pk.label)}</text>` : ''}`;
+  }).join('');
+
+  const secRoads = SECONDARY_ROADS.map((ptsArr) => {
+    const pts = ptsArr.map(([lat, lng]) => {
+      const p = projectCoord(lat, lng);
+      return `${p.x},${p.y}`;
+    });
+    return `<polyline points="${pts.join(' ')}" fill="none" stroke="#ffffff" stroke-width="${(3.2 * inv).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round" opacity="0.92" />`;
+  }).join('');
+
+  const roadLines = ARTERIAL_ROADS.map((road) => {
     const pts = road.points.map(([lat, lng]) => {
       const p = projectCoord(lat, lng);
       return `${p.x},${p.y}`;
     });
     const mid = projectCoord(road.points[1][0], road.points[1][1]);
-    return `<polyline points="${pts.join(' ')}" fill="none" stroke="#dce3ec" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
-      <text x="${mid.x}" y="${mid.y - 6}" class="map-road-label">${escapeHtml(road.name)}</text>`;
+    return `<polyline points="${pts.join(' ')}" fill="none" stroke="#cbd5e1" stroke-width="${(8.2 * inv).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round" />
+      <polyline points="${pts.join(' ')}" fill="none" stroke="#ffffff" stroke-width="${(6.2 * inv).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="${mid.x}" y="${(mid.y - 5.5 * inv).toFixed(2)}" font-size="${(8.5 * inv).toFixed(2)}" class="map-road-label">${escapeHtml(road.name)}</text>`;
   }).join('');
 
   const landmarkMarks = LANDMARKS.map((lm) => {
     const p = projectCoord(lm.lat, lm.lng);
+    const fs = (8.8 * inv).toFixed(2);
     return `<g class="map-landmark">
-      <circle cx="${p.x}" cy="${p.y}" r="2.5" fill="#8b95a1" />
-      <text x="${p.x}" y="${p.y + 12}" text-anchor="middle">${escapeHtml(lm.label)}</text>
+      <circle cx="${p.x}" cy="${p.y}" r="${(2.6 * inv).toFixed(2)}" fill="${lm.isStation ? '#2563eb' : '#64748b'}" stroke="#ffffff" stroke-width="${(1.1 * inv).toFixed(2)}" />
+      <text x="${p.x}" y="${(p.y + 11.5 * inv).toFixed(2)}" text-anchor="middle" font-size="${fs}" fill="${lm.isStation ? '#1e3a8a' : '#475569'}">${escapeHtml(lm.label)}</text>
     </g>`;
   }).join('');
 
@@ -83,9 +236,10 @@ export function renderDaechiMap({
         .map((z) => {
           const p = projectCoord(z.lat, z.lng);
           const sel = selectedPinId === z.id;
+          const half = 9 * inv;
           return `<g class="map-pin" data-map-pin="roadside:${escapeHtml(z.id)}" tabindex="0" role="button" aria-label="${escapeHtml(z.name)}">
-            <rect x="${p.x - 10}" y="${p.y - 10}" width="20" height="20" rx="6" fill="#03b26c" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${sel ? 2.5 : 1.5}" />
-            <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">허</text>
+            <rect x="${(p.x - half).toFixed(2)}" y="${(p.y - half).toFixed(2)}" width="${(half * 2).toFixed(2)}" height="${(half * 2).toFixed(2)}" rx="${(5 * inv).toFixed(2)}" fill="#03b26c" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.4 : 1.4) * inv).toFixed(2)}" />
+            <text x="${p.x}" y="${(p.y + 3.4 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(9.5 * inv).toFixed(2)}" font-weight="700">허</text>
           </g>`;
         })
         .join('')
@@ -98,11 +252,11 @@ export function renderDaechiMap({
           const st = evaluateCctvStatus(c, pickupTime);
           const sel = selectedPinId === c.id;
           const color = c.is24h ? '#e11d48' : st.active ? '#f59e0b' : '#94a3b8';
-          const fillAlpha = c.is24h ? 'rgba(225,29,72,0.16)' : st.active ? 'rgba(245,158,11,0.14)' : 'rgba(148,163,184,0.12)';
+          const fillAlpha = c.is24h ? 'rgba(225,29,72,0.14)' : st.active ? 'rgba(245,158,11,0.12)' : 'rgba(148,163,184,0.10)';
           return `<g class="map-pin" data-map-pin="cctv:${escapeHtml(c.id)}" tabindex="0" role="button" aria-label="${escapeHtml(c.location)}">
-            <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${sel ? 1.8 : 0.8}" stroke-dasharray="${sel ? 'none' : '3 2'}" />
-            <circle cx="${p.x}" cy="${p.y}" r="9" fill="${color}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${sel ? 2.5 : 1.5}" />
-            <text x="${p.x}" y="${p.y + 3.5}" text-anchor="middle" fill="#ffffff" font-size="8.5" font-weight="800">${c.is24h ? '24' : 'C'}</text>
+            <circle cx="${p.x}" cy="${p.y}" r="${r100}" fill="${fillAlpha}" stroke="${color}" stroke-width="${((sel ? 1.8 : 0.8) * inv).toFixed(2)}" stroke-dasharray="${sel ? 'none' : `${(3 * inv).toFixed(1)} ${(2 * inv).toFixed(1)}`}" />
+            <circle cx="${p.x}" cy="${p.y}" r="${(8.2 * inv).toFixed(2)}" fill="${color}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.3 : 1.3) * inv).toFixed(2)}" />
+            <text x="${p.x}" y="${(p.y + 3 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(8 * inv).toFixed(2)}" font-weight="800">${c.is24h ? '24' : 'C'}</text>
           </g>`;
         })
         .join('')
@@ -115,8 +269,8 @@ export function renderDaechiMap({
           const sel = selectedPinId === lot.id;
           const fill = lot.hasRealtime ? '#1b64da' : '#3182f6';
           return `<g class="map-pin" data-map-pin="parking:${escapeHtml(lot.id)}" tabindex="0" role="button" aria-label="${escapeHtml(lot.name)}">
-            <circle cx="${p.x}" cy="${p.y}" r="10.5" fill="${fill}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${sel ? 2.5 : 1.8}" />
-            <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800">P</text>
+            <circle cx="${p.x}" cy="${p.y}" r="${(9.8 * inv).toFixed(2)}" fill="${fill}" stroke="${sel ? '#191f28' : '#ffffff'}" stroke-width="${((sel ? 2.4 : 1.6) * inv).toFixed(2)}" />
+            <text x="${p.x}" y="${(p.y + 3.6 * inv).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="${(10.5 * inv).toFixed(2)}" font-weight="800">P</text>
           </g>`;
         })
         .join('')
@@ -126,38 +280,673 @@ export function renderDaechiMap({
     ? (() => {
         const p = projectCoord(origin.lat, origin.lng);
         return `<g class="map-origin" aria-label="내 학원 기준 위치">
-          <circle cx="${p.x}" cy="${p.y}" r="13" fill="rgba(49,130,246,0.18)" />
-          <circle cx="${p.x}" cy="${p.y}" r="6" fill="#191f28" stroke="#ffffff" stroke-width="2" />
+          <circle cx="${p.x}" cy="${p.y}" r="${(13.5 * inv).toFixed(2)}" fill="rgba(49,130,246,0.22)" stroke="#3182f6" stroke-width="${(1.2 * inv).toFixed(2)}" />
+          <circle cx="${p.x}" cy="${p.y}" r="${(6 * inv).toFixed(2)}" fill="#191f28" stroke="#ffffff" stroke-width="${(2 * inv).toFixed(2)}" />
         </g>`;
       })()
     : '';
 
+  return `<svg viewBox="${viewBox}" class="daechi-svg" preserveAspectRatio="xMidYMid slice" role="img" aria-label="대치동 학원가 단속 CCTV 및 공영주차장 지도">
+    <rect x="0" y="0" width="${SVG_W}" height="${SVG_H}" fill="#eef2f6" />
+    ${parkPolys}
+    ${secRoads}
+    ${roadLines}
+    ${landmarkMarks}
+    ${roadsidePins}
+    ${cctvPins}
+    ${parkingPins}
+    ${originPin}
+  </svg>`;
+}
+
+export function renderDaechiMap(options) {
   return `
     <div class="map-frame">
-      <svg viewBox="0 0 ${W} ${H}" class="daechi-svg" role="img" aria-label="대치동 학원가 단속 CCTV 및 공영주차장 지도">
-        <rect x="0" y="0" width="${W}" height="${H}" rx="14" fill="#f6f8fb" />
-        <g opacity="0.5">
-          <line x1="0" y1="72" x2="${W}" y2="72" stroke="#edf1f5" stroke-width="1" />
-          <line x1="0" y1="145" x2="${W}" y2="145" stroke="#edf1f5" stroke-width="1" />
-          <line x1="0" y1="218" x2="${W}" y2="218" stroke="#edf1f5" stroke-width="1" />
-          <line x1="100" y1="0" x2="100" y2="${H}" stroke="#edf1f5" stroke-width="1" />
-          <line x1="200" y1="0" x2="200" y2="${H}" stroke="#edf1f5" stroke-width="1" />
-          <line x1="300" y1="0" x2="300" y2="${H}" stroke="#edf1f5" stroke-width="1" />
-        </g>
-        ${roadLines}
-        ${landmarkMarks}
-        ${roadsidePins}
-        ${cctvPins}
-        ${parkingPins}
-        ${originPin}
-      </svg>
+      <div class="map-viewport">${renderDaechiSvgMarkup(options)}</div>
       <div class="map-legend">
         <span><i class="dot blue"></i>공영주차장</span>
         <span><i class="dot red"></i>24시간 CCTV (반경 100m)</span>
         <span><i class="dot amber"></i>일반 CCTV</span>
         <span><i class="dot green"></i>길가 허용</span>
-        <span><i class="dot dark"></i>내 학원</span>
+        <span><i class="dot dark"></i>내 위치</span>
       </div>
     </div>
   `;
+}
+
+function buildKakaoMarkerDom({ className, text, title, selected = false, onClick }) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = `kmap-pin ${className}${selected ? ' is-selected' : ''}`;
+  el.textContent = text;
+  if (title) el.setAttribute('aria-label', title);
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (typeof onClick === 'function') onClick();
+  });
+  return el;
+}
+
+/**
+ * 컨테이너 DOM에 듀얼 엔진(카카오맵 실제 지도 + 확대/이동 SVG 예비 지도)을 마운트한다.
+ * - mode: 'explore' (단속 지도 탭) | 'picker' (학원 등록 시트 위치 선택기)
+ */
+export function mountInteractiveMap(
+  container,
+  {
+    mode = 'explore',
+    origin,
+    publicLots = [],
+    cctvs = [],
+    roadsideZones = [],
+    pickupTime = '21:50',
+    layers = { cctv: true, parking: true, roadside: true },
+    selectedPinId = null,
+    initialZoom = mode === 'picker' ? 2.0 : 1.35,
+    initialKakaoLevel = mode === 'picker' ? 3 : 4,
+    apiKey,
+    onSelectPin,
+    onCenterChange,
+    onLongPressCoord,
+  } = {},
+) {
+  if (!container) return null;
+
+  let destroyed = false;
+  let currentOrigin = origin || { lat: 37.4981, lng: 127.0626 };
+  let currentLayers = { ...layers };
+  let currentSelectedPinId = selectedPinId;
+  let currentPickupTime = pickupTime;
+  let pickCrosshairVisible = mode === 'picker';
+
+  let engine = 'loading'; // 'loading' | 'kakao' | 'svg'
+  let fallbackReason = '';
+  let svgViewport = createSvgViewport({
+    centerLat: currentOrigin.lat,
+    centerLng: currentOrigin.lng,
+    zoom: initialZoom,
+  });
+
+  // Kakao Map 인스턴스 및 오버레이 관리
+  let kakaoInstance = null;
+  let kakaoMap = null;
+  let kakaoOverlays = [];
+  let kakaoCircles = [];
+
+  container.innerHTML = `
+    <div class="map-shell ${mode === 'picker' ? 'is-picker' : ''}">
+      <div class="map-status-bar" data-map-status></div>
+      <div class="map-canvas-wrap">
+        <div class="map-kakao-host" data-kakao-host hidden></div>
+        <div class="map-svg-host" data-svg-host></div>
+        <div class="map-crosshair" data-map-crosshair ${pickCrosshairVisible ? '' : 'hidden'} aria-hidden="true">
+          <div class="map-crosshair-pin"></div>
+          <div class="map-crosshair-shadow"></div>
+        </div>
+        <div class="map-controls" role="group" aria-label="지도 확대 축소">
+          <button type="button" class="map-ctrl-btn" data-map-zoom="in" aria-label="지도 확대">+</button>
+          <button type="button" class="map-ctrl-btn" data-map-zoom="out" aria-label="지도 축소">−</button>
+          <button type="button" class="map-ctrl-btn map-ctrl-recenter" data-map-recenter="1" aria-label="내 위치로 이동" title="내 위치로">⌖</button>
+        </div>
+        <div class="map-zoom-badge" data-zoom-badge></div>
+      </div>
+      ${
+        mode === 'explore'
+          ? `<div class="map-legend">
+              <span><i class="dot blue"></i>공영주차장</span>
+              <span><i class="dot red"></i>24시간 CCTV (100m)</span>
+              <span><i class="dot amber"></i>일반 CCTV</span>
+              <span><i class="dot green"></i>길가 허용</span>
+              <span><i class="dot dark"></i>내 위치</span>
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+
+  const statusEl = container.querySelector('[data-map-status]');
+  const kakaoHost = container.querySelector('[data-kakao-host]');
+  const svgHost = container.querySelector('[data-svg-host]');
+  const crosshairEl = container.querySelector('[data-map-crosshair]');
+  const zoomBadgeEl = container.querySelector('[data-zoom-badge]');
+
+  function renderStatusBar() {
+    if (destroyed || !statusEl) return;
+    const info = describeMapStatus(engine, fallbackReason);
+    const codeBadge = info.code ? ` <code class="status-code">${escapeHtml(info.code)}</code>` : '';
+    const retryBtn = info.showRetry
+      ? `<button type="button" class="btn ghost sm" data-map-retry="1">다시 시도</button>`
+      : '';
+    statusEl.className = `map-status-bar tone-${info.tone}`;
+    statusEl.innerHTML = `
+      <div class="map-status-text">
+        <strong>${escapeHtml(info.text)}${codeBadge}</strong>
+        <span>${escapeHtml(info.detail)}</span>
+      </div>
+      ${retryBtn}
+    `;
+  }
+
+  function updateZoomBadge() {
+    if (destroyed || !zoomBadgeEl) return;
+    if (engine === 'kakao' && kakaoMap) {
+      const lv = kakaoMap.getLevel();
+      zoomBadgeEl.textContent = `확대 Lv.${lv}`;
+    } else {
+      zoomBadgeEl.textContent = `${svgViewport.zoom.toFixed(1)}x`;
+    }
+  }
+
+  function emitCenterCoord() {
+    if (typeof onCenterChange !== 'function') return;
+    if (engine === 'kakao' && kakaoMap) {
+      const c = kakaoMap.getCenter();
+      onCenterChange({ lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) });
+    } else {
+      onCenterChange(getSvgCenterCoord(svgViewport));
+    }
+  }
+
+  function renderSvg() {
+    if (destroyed || !svgHost) return;
+    svgHost.innerHTML = renderDaechiSvgMarkup({
+      origin: currentOrigin,
+      publicLots,
+      cctvs,
+      roadsideZones,
+      pickupTime: currentPickupTime,
+      layers: currentLayers,
+      selectedPinId: currentSelectedPinId,
+      viewport: svgViewport,
+    });
+    updateZoomBadge();
+  }
+
+  function clearKakaoOverlays() {
+    for (const ov of kakaoOverlays) {
+      try {
+        ov.setMap(null);
+      } catch {}
+    }
+    for (const c of kakaoCircles) {
+      try {
+        c.setMap(null);
+      } catch {}
+    }
+    kakaoOverlays = [];
+    kakaoCircles = [];
+  }
+
+  function renderKakaoOverlays() {
+    if (destroyed || !kakaoMap || !kakaoInstance) return;
+    clearKakaoOverlays();
+    const maps = kakaoInstance.maps;
+
+    if (currentLayers.cctv) {
+      for (const c of cctvs) {
+        const st = evaluateCctvStatus(c, currentPickupTime);
+        const sel = currentSelectedPinId === c.id;
+        const strokeColor = c.is24h ? '#e11d48' : st.active ? '#f59e0b' : '#94a3b8';
+        if (typeof maps.Circle === 'function') {
+          const circle = new maps.Circle({
+            center: new maps.LatLng(c.lat, c.lng),
+            radius: Number(c.radiusMeters) || 100,
+            strokeWeight: sel ? 2 : 1,
+            strokeColor,
+            strokeOpacity: sel ? 0.9 : 0.55,
+            strokeStyle: sel ? 'solid' : 'shortdash',
+            fillColor: strokeColor,
+            fillOpacity: c.is24h ? 0.14 : 0.11,
+          });
+          circle.setMap(kakaoMap);
+          kakaoCircles.push(circle);
+        }
+        const dom = buildKakaoMarkerDom({
+          className: c.is24h ? 'pin-cctv-24' : st.active ? 'pin-cctv-warn' : 'pin-cctv-off',
+          text: c.is24h ? '24' : 'C',
+          title: c.location,
+          selected: sel,
+          onClick: () => onSelectPin?.({ kind: 'cctv', id: c.id }),
+        });
+        const ov = new maps.CustomOverlay({
+          position: new maps.LatLng(c.lat, c.lng),
+          content: dom,
+          yAnchor: 0.5,
+          zIndex: sel ? 18 : 8,
+        });
+        ov.setMap(kakaoMap);
+        kakaoOverlays.push(ov);
+      }
+    }
+
+    if (currentLayers.roadside) {
+      for (const z of roadsideZones) {
+        const sel = currentSelectedPinId === z.id;
+        const dom = buildKakaoMarkerDom({
+          className: 'pin-roadside',
+          text: '허',
+          title: z.name,
+          selected: sel,
+          onClick: () => onSelectPin?.({ kind: 'roadside', id: z.id }),
+        });
+        const ov = new maps.CustomOverlay({
+          position: new maps.LatLng(z.lat, z.lng),
+          content: dom,
+          yAnchor: 0.5,
+          zIndex: sel ? 19 : 9,
+        });
+        ov.setMap(kakaoMap);
+        kakaoOverlays.push(ov);
+      }
+    }
+
+    if (currentLayers.parking) {
+      for (const lot of publicLots) {
+        const sel = currentSelectedPinId === lot.id;
+        const dom = buildKakaoMarkerDom({
+          className: lot.hasRealtime ? 'pin-parking-rt' : 'pin-parking',
+          text: 'P',
+          title: lot.name,
+          selected: sel,
+          onClick: () => onSelectPin?.({ kind: 'parking', id: lot.id }),
+        });
+        const ov = new maps.CustomOverlay({
+          position: new maps.LatLng(lot.lat, lot.lng),
+          content: dom,
+          yAnchor: 0.5,
+          zIndex: sel ? 20 : 12,
+        });
+        ov.setMap(kakaoMap);
+        kakaoOverlays.push(ov);
+      }
+    }
+
+    if (currentOrigin && mode === 'explore') {
+      const originDom = document.createElement('div');
+      originDom.className = 'kmap-origin-dot';
+      originDom.setAttribute('aria-label', '내 위치');
+      const ov = new maps.CustomOverlay({
+        position: new maps.LatLng(currentOrigin.lat, currentOrigin.lng),
+        content: originDom,
+        yAnchor: 0.5,
+        zIndex: 25,
+      });
+      ov.setMap(kakaoMap);
+      kakaoOverlays.push(ov);
+    }
+  }
+
+  // ---------- SVG 제스처 (드래그 이동, 핀치 줌, 휠 줌, 길게 누르기, 핀 클릭) ----------
+  let dragState = null;
+  let pinchState = null;
+  let longPressTimer = null;
+
+  function clearLongPress() {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+
+  function clientPointToSvgCoord(clientX, clientY) {
+    const rect = svgHost.getBoundingClientRect();
+    if (!rect.width || !rect.height) return getSvgCenterCoord(svgViewport);
+    const rx = (clientX - rect.left) / rect.width;
+    const ry = (clientY - rect.top) / rect.height;
+    const cur = clampSvgViewport(svgViewport);
+    const viewW = SVG_W / cur.zoom;
+    const viewH = SVG_H / cur.zoom;
+    const svgX = cur.cx - viewW / 2 + rx * viewW;
+    const svgY = cur.cy - viewH / 2 + ry * viewH;
+    return unprojectSvgPoint(svgX, svgY);
+  }
+
+  function startLongPress(clientX, clientY, getCoordFn) {
+    clearLongPress();
+    if (typeof onLongPressCoord !== 'function') return;
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      const coord = getCoordFn(clientX, clientY);
+      if (coord && Number.isFinite(coord.lat) && Number.isFinite(coord.lng)) {
+        onLongPressCoord(coord);
+      }
+    }, 480);
+  }
+
+  svgHost.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('[data-map-pin]')) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      moved: false,
+    };
+    try {
+      svgHost.setPointerCapture(e.pointerId);
+    } catch {}
+    startLongPress(e.clientX, e.clientY, clientPointToSvgCoord);
+  });
+
+  svgHost.addEventListener('pointermove', (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId || pinchState) return;
+    const totalDist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+    if (totalDist > 6) {
+      dragState.moved = true;
+      clearLongPress();
+    }
+    if (!dragState.moved) return;
+    const rect = svgHost.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dx = (e.clientX - dragState.lastX) / rect.width;
+    const dy = (e.clientY - dragState.lastY) / rect.height;
+    dragState.lastX = e.clientX;
+    dragState.lastY = e.clientY;
+    svgViewport = panSvgViewport(svgViewport, dx, dy);
+    renderSvg();
+    emitCenterCoord();
+  });
+
+  svgHost.addEventListener('pointerup', (e) => {
+    clearLongPress();
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const wasTap = !dragState.moved;
+    dragState = null;
+    if (wasTap && mode === 'picker') {
+      const coord = clientPointToSvgCoord(e.clientX, e.clientY);
+      svgViewport = createSvgViewport({ centerLat: coord.lat, centerLng: coord.lng, zoom: svgViewport.zoom });
+      renderSvg();
+      emitCenterCoord();
+    }
+  });
+
+  svgHost.addEventListener('pointercancel', () => {
+    clearLongPress();
+    dragState = null;
+  });
+
+  svgHost.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 2) {
+        clearLongPress();
+        dragState = null;
+        const [t1, t2] = e.touches;
+        pinchState = {
+          dist: Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1,
+          midX: (t1.clientX + t2.clientX) / 2,
+          midY: (t1.clientY + t2.clientY) / 2,
+        };
+      }
+    },
+    { passive: true },
+  );
+
+  svgHost.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length === 2 && pinchState) {
+        e.preventDefault();
+        const [t1, t2] = e.touches;
+        const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+        const factor = dist / pinchState.dist;
+        const rect = svgHost.getBoundingClientRect();
+        const fx = rect.width ? (pinchState.midX - rect.left) / rect.width : 0.5;
+        const fy = rect.height ? (pinchState.midY - rect.top) / rect.height : 0.5;
+        pinchState.dist = dist;
+        svgViewport = zoomSvgViewport(svgViewport, factor, fx, fy);
+        renderSvg();
+        emitCenterCoord();
+      }
+    },
+    { passive: false },
+  );
+
+  svgHost.addEventListener('touchend', (e) => {
+    if (e.touches.length < 2) pinchState = null;
+  });
+
+  svgHost.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const rect = svgHost.getBoundingClientRect();
+      const fx = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
+      const fy = rect.height ? (e.clientY - rect.top) / rect.height : 0.5;
+      const factor = e.deltaY < 0 ? 1.25 : 0.8;
+      svgViewport = zoomSvgViewport(svgViewport, factor, fx, fy);
+      renderSvg();
+      emitCenterCoord();
+    },
+    { passive: false },
+  );
+
+  svgHost.addEventListener('click', (e) => {
+    const pinEl = e.target.closest('[data-map-pin]');
+    if (!pinEl) return;
+    const [kind, id] = pinEl.dataset.mapPin.split(':');
+    onSelectPin?.({ kind, id });
+  });
+
+  // ---------- +/- 및 리센터 버튼 ----------
+  container.addEventListener('click', (e) => {
+    const zoomBtn = e.target.closest('[data-map-zoom]');
+    if (zoomBtn) {
+      const dir = zoomBtn.dataset.mapZoom;
+      if (engine === 'kakao' && kakaoMap) {
+        const cur = kakaoMap.getLevel();
+        const next = dir === 'in' ? Math.max(1, cur - 1) : Math.min(7, cur + 1);
+        kakaoMap.setLevel(next, { animate: true });
+        updateZoomBadge();
+      } else {
+        svgViewport = zoomSvgViewport(svgViewport, dir === 'in' ? 1.4 : 1 / 1.4);
+        renderSvg();
+        emitCenterCoord();
+      }
+      return;
+    }
+
+    const recenterBtn = e.target.closest('[data-map-recenter]');
+    if (recenterBtn) {
+      setCenter(currentOrigin.lat, currentOrigin.lng);
+      return;
+    }
+
+    const retryBtn = e.target.closest('[data-map-retry]');
+    if (retryBtn) {
+      tryLoadKakaoMap();
+    }
+  });
+
+  // ---------- 카카오 지도 길게 누르기 지원 ----------
+  let kakaoPressStart = null;
+  function kakaoPointToCoord(clientX, clientY) {
+    if (!kakaoMap || !kakaoInstance) return null;
+    const rect = kakaoHost.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const proj = kakaoMap.getProjection();
+    if (!proj || typeof proj.coordsFromContainerPoint !== 'function') return null;
+    const latLng = proj.coordsFromContainerPoint(new kakaoInstance.maps.Point(x, y));
+    return {
+      lat: roundCoord5(latLng.getLat()),
+      lng: roundCoord5(latLng.getLng()),
+    };
+  }
+
+  kakaoHost.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.kmap-pin')) return;
+    kakaoPressStart = { x: e.clientX, y: e.clientY };
+    startLongPress(e.clientX, e.clientY, kakaoPointToCoord);
+  });
+  kakaoHost.addEventListener('pointermove', (e) => {
+    if (!kakaoPressStart) return;
+    if (Math.hypot(e.clientX - kakaoPressStart.x, e.clientY - kakaoPressStart.y) > 8) {
+      clearLongPress();
+      kakaoPressStart = null;
+    }
+  });
+  kakaoHost.addEventListener('pointerup', () => {
+    clearLongPress();
+    kakaoPressStart = null;
+  });
+  kakaoHost.addEventListener('pointercancel', () => {
+    clearLongPress();
+    kakaoPressStart = null;
+  });
+
+  // ---------- 카카오 지도 SDK 로드 & 초기화 ----------
+  async function tryLoadKakaoMap() {
+    const key = getKakaoJsKey(apiKey);
+    if (!key) {
+      engine = 'svg';
+      fallbackReason = 'no-key';
+      kakaoHost.hidden = true;
+      svgHost.hidden = false;
+      renderStatusBar();
+      renderSvg();
+      return;
+    }
+
+    engine = 'loading';
+    fallbackReason = '';
+    renderStatusBar();
+
+    try {
+      const kakao = await loadKakaoMapSdk({ apiKey: key, requireServices: false });
+      if (destroyed) return;
+
+      kakaoHost.hidden = false;
+      svgHost.hidden = true;
+
+      const center = getCurrentCenter();
+      const map = new kakao.maps.Map(kakaoHost, {
+        center: new kakao.maps.LatLng(center.lat, center.lng),
+        level: initialKakaoLevel,
+      });
+      if (typeof map.setDraggable === 'function') map.setDraggable(true);
+      if (typeof map.setZoomable === 'function') map.setZoomable(true);
+
+      kakaoInstance = kakao;
+      kakaoMap = map;
+      engine = 'kakao';
+      fallbackReason = '';
+
+      if (kakao.maps.event && typeof kakao.maps.event.addListener === 'function') {
+        kakao.maps.event.addListener(map, 'zoom_changed', () => {
+          updateZoomBadge();
+        });
+        kakao.maps.event.addListener(map, 'center_changed', () => {
+          emitCenterCoord();
+        });
+        kakao.maps.event.addListener(map, 'idle', () => {
+          emitCenterCoord();
+        });
+        if (mode === 'picker') {
+          kakao.maps.event.addListener(map, 'click', (mouseEvent) => {
+            if (mouseEvent?.latLng) {
+              map.panTo(mouseEvent.latLng);
+              emitCenterCoord();
+            }
+          });
+        }
+      }
+
+      renderStatusBar();
+      renderKakaoOverlays();
+      updateZoomBadge();
+      emitCenterCoord();
+      // 컨테이너 표시 직후 타일 크기 보정
+      setTimeout(() => {
+        if (!destroyed && kakaoMap && typeof kakaoMap.relayout === 'function') {
+          kakaoMap.relayout();
+          kakaoMap.setCenter(new kakao.maps.LatLng(center.lat, center.lng));
+        }
+      }, 60);
+    } catch (err) {
+      if (destroyed) return;
+      engine = 'svg';
+      fallbackReason = err?.message || 'map-init-failed';
+      kakaoHost.hidden = true;
+      svgHost.hidden = false;
+      renderStatusBar();
+      renderSvg();
+    }
+  }
+
+  function getCurrentCenter() {
+    if (engine === 'kakao' && kakaoMap) {
+      const c = kakaoMap.getCenter();
+      return { lat: roundCoord5(c.getLat()), lng: roundCoord5(c.getLng()) };
+    }
+    return getSvgCenterCoord(svgViewport);
+  }
+
+  function setCenter(lat, lng, { kakaoLevel, svgZoom } = {}) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    svgViewport = createSvgViewport({
+      centerLat: lat,
+      centerLng: lng,
+      zoom: svgZoom ?? Math.max(svgViewport.zoom, mode === 'picker' ? 2.2 : 1.8),
+    });
+    if (engine === 'kakao' && kakaoMap && kakaoInstance) {
+      const pos = new kakaoInstance.maps.LatLng(lat, lng);
+      if (typeof kakaoMap.panTo === 'function') kakaoMap.panTo(pos);
+      else kakaoMap.setCenter(pos);
+      if (Number.isFinite(kakaoLevel) && typeof kakaoMap.setLevel === 'function') {
+        kakaoMap.setLevel(kakaoLevel);
+      }
+      updateZoomBadge();
+    } else {
+      renderSvg();
+    }
+    emitCenterCoord();
+  }
+
+  function setCrosshairVisible(visible) {
+    pickCrosshairVisible = Boolean(visible);
+    if (crosshairEl) crosshairEl.hidden = !pickCrosshairVisible;
+    emitCenterCoord();
+  }
+
+  function update({
+    origin: nextOrigin,
+    layers: nextLayers,
+    selectedPinId: nextSelectedPinId,
+    pickupTime: nextPickupTime,
+  } = {}) {
+    if (nextOrigin) currentOrigin = nextOrigin;
+    if (nextLayers) currentLayers = { ...nextLayers };
+    if (nextSelectedPinId !== undefined) currentSelectedPinId = nextSelectedPinId;
+    if (nextPickupTime) currentPickupTime = nextPickupTime;
+    if (engine === 'kakao' && kakaoMap) {
+      renderKakaoOverlays();
+    } else {
+      renderSvg();
+    }
+  }
+
+  function destroy() {
+    destroyed = true;
+    clearLongPress();
+    clearKakaoOverlays();
+    kakaoMap = null;
+    kakaoInstance = null;
+  }
+
+  // 즉시 예비 SVG 지도를 먼저 렌더링해 빈 화면을 절대 방지한다.
+  renderSvg();
+  tryLoadKakaoMap();
+
+  return {
+    getEngine: () => engine,
+    getFallbackReason: () => fallbackReason,
+    getCenter: getCurrentCenter,
+    setCenter,
+    setCrosshairVisible,
+    update,
+    destroy,
+  };
 }

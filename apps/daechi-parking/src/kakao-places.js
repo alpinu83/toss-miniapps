@@ -1,18 +1,27 @@
-// 카카오 민영 주차장(PK6) 실시간 조회 모듈.
-// - 우선 경로: Cloudflare Worker 중계(KAKAO_PROXY_URL)로 카카오 로컬 REST API(PK6, 반경 500m)를 fetch 호출
+// 카카오 민영 주차장(PK6) 실시간 조회 + 지도 위치 검색(/api/search) + 카카오 지도 JS SDK 로더.
+// - 우선 경로: Cloudflare Worker 중계(KAKAO_PROXY_URL)로 카카오 로컬 REST API(/api/pk6, /api/search)를 fetch 호출
 //   (토스 WebView 환경에서 카카오 JS SDK 스크립트 실패 우회).
-// - 예비 경로: KAKAO_JS_KEY가 설정된 경우 카카오 지도 JavaScript SDK services.Places categorySearch('PK6') 호출.
+// - 지도 렌더링 & 예비 경로: KAKAO_JS_KEY가 설정된 경우 카카오 지도 JavaScript SDK(kakao.maps.Map / services.Places) 사용.
 //
 // 정책 준수 (카카오 DevTalk 12/2 답변):
-// 1. 검색 결과(장소명·주소·좌표 등)는 로컬 스토리지·DB에 저장하지 않고 화면 세션 메모리에만 유지한다.
+// 1. 검색 결과(장소명·주소·좌표 묶음)는 로컬 스토리지·DB에 저장하지 않고 화면 세션 메모리에만 유지한다.
 // 2. 즐겨찾기에는 오직 장소 ID(placeId)와 place_url만 저장한다(src/store.js에서 강제).
-// 3. 조회 실패 시 조용히 "0곳"으로 숨기지 않고 상태·실패 이유 코드와 다시 시도 버튼을 안내한다.
+// 3. 위치 선택 시에도 사용자가 고른 좌표(소수 5자리)와 사용자가 직접 입력한 학원 이름만 기기에 저장한다.
+// 4. 조회/지도 로드 실패 시 조용히 숨기지 않고 상태·실패 이유 코드와 다시 시도 버튼을 안내한다.
 
 /* global __KAKAO_JS_KEY__, __KAKAO_PROXY_URL__ */
 
 let sdkPromise = null;
 export const KAKAO_SDK_TIMEOUT_MS = 15000;
 export const KAKAO_PROXY_TIMEOUT_MS = 15000;
+export const LOCATION_SEARCH_MAX_ITEMS = 10;
+
+const GANGNAM_SEARCH_BOUNDS = {
+  minLat: 37.45,
+  maxLat: 37.55,
+  minLng: 127.0,
+  maxLng: 127.12,
+};
 
 export function getKakaoJsKey(overrideKey) {
   if (typeof overrideKey === 'string') return overrideKey.trim();
@@ -52,6 +61,7 @@ export function normalizeKakaoPlace(p) {
     name: String(p?.name ?? p?.place_name ?? ''),
     address: String(p?.address ?? p?.address_name ?? ''),
     roadAddress: String(p?.roadAddress ?? p?.road_address_name ?? ''),
+    category: String(p?.category ?? p?.category_group_name ?? ''),
     phone: String(p?.phone ?? ''),
     placeUrl: String(p?.placeUrl ?? p?.place_url ?? ''),
     lat: Number(p?.lat ?? p?.y),
@@ -72,6 +82,18 @@ function buildProxyRequestUrl(baseUrl, { lat, lng, radius }) {
   url.searchParams.set('lat', String(lat));
   url.searchParams.set('lng', String(lng));
   url.searchParams.set('radius', String(clampRadius(radius)));
+  return url.toString();
+}
+
+export function buildProxySearchUrl(baseUrl, { query, lat, lng }) {
+  const url = new URL(baseUrl);
+  url.pathname = '/api/search';
+  url.search = '';
+  url.searchParams.set('q', String(query).trim());
+  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+    url.searchParams.set('lat', String(Number(lat.toFixed(4))));
+    url.searchParams.set('lng', String(Number(lng.toFixed(4))));
+  }
   return url.toString();
 }
 
@@ -164,64 +186,91 @@ export async function fetchPrivateParkingViaProxy({
   }
 }
 
-function loadKakaoSdk(key, timeoutMs = KAKAO_SDK_TIMEOUT_MS) {
+/**
+ * 카카오 지도 JavaScript SDK 로드 (Map + services).
+ * requireServices=true면 services.Places까지 확인, false면 maps.Map만 있어도 성공.
+ */
+export function loadKakaoMapSdk({
+  apiKey,
+  timeoutMs = KAKAO_SDK_TIMEOUT_MS,
+  requireServices = false,
+} = {}) {
+  const key = getKakaoJsKey(apiKey);
+  if (!key) {
+    return Promise.reject(new Error('no-key'));
+  }
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.reject(new Error('no-dom'));
   }
-  if (window.kakao?.maps?.services?.Places) {
+  const hasReadyMap = Boolean(window.kakao?.maps?.Map);
+  const hasReadyServices = Boolean(window.kakao?.maps?.services?.Places);
+  if (requireServices ? hasReadyServices : hasReadyMap) {
     return Promise.resolve(window.kakao);
   }
-  if (sdkPromise) return sdkPromise;
-
-  sdkPromise = new Promise((resolve, reject) => {
-    let settled = false;
-    let script = null;
-    const finishResolve = (val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(val);
-    };
-    const finishReject = (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sdkPromise = null;
-      if (script && typeof script.remove === 'function') {
-        script.remove();
-      }
-      reject(err);
-    };
-    const timer = setTimeout(() => {
-      finishReject(new Error('sdk-timeout'));
-    }, timeoutMs);
-
-    script = document.createElement('script');
-    script.async = true;
-    script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&libraries=services&autoload=false`;
-    script.onload = () => {
-      if (!window.kakao?.maps?.load) {
-        finishReject(new Error('services-unavailable'));
-        return;
-      }
-      window.kakao.maps.load(() => {
-        if (window.kakao?.maps?.services?.Places) {
-          finishResolve(window.kakao);
-        } else {
-          finishReject(new Error('services-unavailable'));
+  if (!sdkPromise) {
+    sdkPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let script = null;
+      const finishResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const finishReject = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        sdkPromise = null;
+        if (script && typeof script.remove === 'function') {
+          script.remove();
         }
-      });
-    };
-    script.onerror = () => {
-      finishReject(new Error('sdk-load-failed'));
-    };
-    document.head.appendChild(script);
-  });
+        reject(err);
+      };
+      const timer = setTimeout(() => {
+        finishReject(new Error('sdk-timeout'));
+      }, timeoutMs);
 
-  return sdkPromise;
+      script = document.createElement('script');
+      script.async = true;
+      script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&libraries=services&autoload=false`;
+      script.onload = () => {
+        if (!window.kakao?.maps?.load) {
+          finishReject(new Error(requireServices ? 'services-unavailable' : 'map-unavailable'));
+          return;
+        }
+        window.kakao.maps.load(() => {
+          finishResolve(window.kakao);
+        });
+      };
+      script.onerror = () => {
+        finishReject(new Error('sdk-load-failed'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+
+  return sdkPromise.then((kakao) => {
+    if (requireServices) {
+      if (kakao?.maps?.services?.Places) return kakao;
+      sdkPromise = null;
+      throw new Error('services-unavailable');
+    }
+    if (kakao?.maps?.Map) return kakao;
+    sdkPromise = null;
+    throw new Error('map-unavailable');
+  });
 }
 
-const KNOWN_SDK_REASONS = new Set(['no-dom', 'sdk-timeout', 'sdk-load-failed', 'services-unavailable', 'api-error']);
+const KNOWN_SDK_REASONS = new Set([
+  'no-key',
+  'no-dom',
+  'sdk-timeout',
+  'sdk-load-failed',
+  'map-unavailable',
+  'services-unavailable',
+  'api-error',
+]);
 
 export async function searchPrivateParkingViaSdk({
   lat,
@@ -239,7 +288,7 @@ export async function searchPrivateParkingViaSdk({
   }
 
   try {
-    const kakao = await loadKakaoSdk(key, timeoutMs);
+    const kakao = await loadKakaoMapSdk({ apiKey: key, timeoutMs, requireServices: true });
     const places = new kakao.maps.services.Places();
     return await new Promise((resolve) => {
       let settled = false;
@@ -356,6 +405,226 @@ export async function searchPrivateParkingKakao({
   });
 }
 
+function isInsideGangnamSearchBounds(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= GANGNAM_SEARCH_BOUNDS.minLat &&
+    lat <= GANGNAM_SEARCH_BOUNDS.maxLat &&
+    lng >= GANGNAM_SEARCH_BOUNDS.minLng &&
+    lng <= GANGNAM_SEARCH_BOUNDS.maxLng
+  );
+}
+
+/**
+ * Worker 새 경로(/api/search)를 통해 강남구·대치동 학원·건물·주소를 실시간 키워드 검색한다.
+ * 검색 결과 원본은 화면 선택용으로만 임시 반환하며 절대 저장하지 않는다.
+ */
+export async function searchLocationsViaProxy({
+  query,
+  lat,
+  lng,
+  proxyUrl,
+  fetchImpl = typeof fetch === 'function' ? fetch : null,
+  timeoutMs = KAKAO_PROXY_TIMEOUT_MS,
+} = {}) {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) {
+    return { status: 'invalid-query', reason: 'invalid-query', items: [], source: 'proxy' };
+  }
+  const base = getKakaoProxyUrl(proxyUrl);
+  if (!base) {
+    return { status: 'no-key', reason: 'no-key', items: [], source: 'proxy' };
+  }
+  if (typeof fetchImpl !== 'function') {
+    return { status: 'error', reason: 'proxy-network-error', items: [], source: 'proxy' };
+  }
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller?.abort();
+  }, timeoutMs);
+
+  try {
+    const reqUrl = buildProxySearchUrl(base, { query: cleanQuery, lat, lng });
+    const res = await fetchImpl(reqUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+
+    let payload = null;
+    try {
+      payload = await res.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!res.ok) {
+      const serverReason = typeof payload?.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : '';
+      return {
+        status: 'error',
+        reason: serverReason || `proxy-http-${res.status}`,
+        items: [],
+        source: 'proxy',
+      };
+    }
+
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.items)) {
+      return { status: 'error', reason: 'proxy-invalid-response', items: [], source: 'proxy' };
+    }
+
+    const items = payload.items
+      .map(normalizeKakaoPlace)
+      .filter((item) => item.name && isInsideGangnamSearchBounds(item.lat, item.lng))
+      .slice(0, LOCATION_SEARCH_MAX_ITEMS);
+
+    if (items.length === 0 || payload.status === 'empty') {
+      return { status: 'empty', reason: 'empty', items: [], source: 'proxy' };
+    }
+    return { status: 'ok', reason: 'ok', items, source: 'proxy' };
+  } catch (err) {
+    const isAbort = timedOut || err?.name === 'AbortError';
+    return {
+      status: 'error',
+      reason: isAbort ? 'proxy-timeout' : 'proxy-network-error',
+      items: [],
+      source: 'proxy',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function searchLocationsViaSdk({
+  query,
+  apiKey,
+  timeoutMs = KAKAO_SDK_TIMEOUT_MS,
+} = {}) {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) {
+    return { status: 'invalid-query', reason: 'invalid-query', items: [], source: 'sdk' };
+  }
+  const key = getKakaoJsKey(apiKey);
+  if (!key) {
+    return { status: 'no-key', reason: 'no-key', items: [], source: 'sdk' };
+  }
+
+  try {
+    const kakao = await loadKakaoMapSdk({ apiKey: key, timeoutMs, requireServices: true });
+    const places = new kakao.maps.services.Places();
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        done({ status: 'error', reason: 'sdk-timeout', items: [], source: 'sdk' });
+      }, timeoutMs);
+
+      try {
+        const bounds =
+          typeof kakao.maps.LatLngBounds === 'function' && typeof kakao.maps.LatLng === 'function'
+            ? new kakao.maps.LatLngBounds(
+                new kakao.maps.LatLng(GANGNAM_SEARCH_BOUNDS.minLat, GANGNAM_SEARCH_BOUNDS.minLng),
+                new kakao.maps.LatLng(GANGNAM_SEARCH_BOUNDS.maxLat, GANGNAM_SEARCH_BOUNDS.maxLng),
+              )
+            : undefined;
+        places.keywordSearch(
+          cleanQuery,
+          (data, status) => {
+            const OK = kakao.maps.services.Status.OK;
+            const ZERO = kakao.maps.services.Status.ZERO_RESULT;
+            if (status === OK && Array.isArray(data)) {
+              const items = data
+                .map(normalizeKakaoPlace)
+                .filter((item) => item.name && isInsideGangnamSearchBounds(item.lat, item.lng))
+                .slice(0, LOCATION_SEARCH_MAX_ITEMS);
+              if (items.length === 0) {
+                done({ status: 'empty', reason: 'empty', items: [], source: 'sdk' });
+              } else {
+                done({ status: 'ok', reason: 'ok', items, source: 'sdk' });
+              }
+            } else if (status === ZERO) {
+              done({ status: 'empty', reason: 'empty', items: [], source: 'sdk' });
+            } else {
+              done({ status: 'error', reason: 'api-error', items: [], source: 'sdk' });
+            }
+          },
+          { bounds, size: LOCATION_SEARCH_MAX_ITEMS },
+        );
+      } catch {
+        done({ status: 'error', reason: 'api-error', items: [], source: 'sdk' });
+      }
+    });
+  } catch (err) {
+    const code = KNOWN_SDK_REASONS.has(err?.message) ? err.message : 'api-error';
+    return { status: 'error', reason: code, items: [], source: 'sdk' };
+  }
+}
+
+export async function searchLocationsKakao({
+  query,
+  lat,
+  lng,
+  proxyUrl,
+  apiKey,
+  fetchImpl,
+  timeoutMs,
+} = {}) {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) {
+    return { status: 'invalid-query', reason: 'invalid-query', items: [], source: 'none' };
+  }
+  const proxy = getKakaoProxyUrl(proxyUrl);
+  const key = getKakaoJsKey(apiKey);
+  if (!proxy && !key) {
+    return { status: 'no-key', reason: 'no-key', items: [], source: 'none' };
+  }
+
+  if (proxy) {
+    const proxyRes = await searchLocationsViaProxy({
+      query: cleanQuery,
+      lat,
+      lng,
+      proxyUrl: proxy,
+      fetchImpl,
+      timeoutMs: timeoutMs ?? KAKAO_PROXY_TIMEOUT_MS,
+    });
+    if (proxyRes.status === 'ok' || proxyRes.status === 'empty') {
+      return proxyRes;
+    }
+    if (key && typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const sdkRes = await searchLocationsViaSdk({
+        query: cleanQuery,
+        apiKey: key,
+        timeoutMs: timeoutMs ?? KAKAO_SDK_TIMEOUT_MS,
+      });
+      if (sdkRes.status === 'ok' || sdkRes.status === 'empty') {
+        return { ...sdkRes, source: 'sdk-fallback' };
+      }
+      return {
+        status: 'error',
+        reason: `${proxyRes.reason}/${sdkRes.reason}`,
+        items: [],
+        source: 'proxy+sdk',
+      };
+    }
+    return proxyRes;
+  }
+
+  return searchLocationsViaSdk({
+    query: cleanQuery,
+    apiKey: key,
+    timeoutMs: timeoutMs ?? KAKAO_SDK_TIMEOUT_MS,
+  });
+}
+
 /**
  * 민영 주차장 조회 상태별 사용자 안내 문구/코드/재시도 노출 여부 생성.
  * 실패 시 "0곳"으로 조용히 숨기지 않고 상태·이유 코드·다시 시도 버튼을 분명히 구분한다.
@@ -397,7 +666,7 @@ export function describeKakaoStatus({
     return {
       tone: 'neutral',
       text: '반경 500m 주변에 민영 주차장(카카오맵 PK6)이 없어요.',
-      detail: '다른 학원가 거점으로 바꾸거나 공영주차장 목록을 확인해 주세요.',
+      detail: '지도에서 다른 위치를 지정하거나 공영주차장 목록을 확인해 주세요.',
       code: '',
       showRetry: false,
     };

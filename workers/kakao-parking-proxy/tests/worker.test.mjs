@@ -4,8 +4,11 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_ALLOWED_ORIGINS,
   CACHE_TTL_SECONDS,
+  GANGNAM_BOUNDS,
+  MAX_SEARCH_RESULTS,
   handleRequest,
   parseAndValidateParams,
+  parseAndValidateSearchParams,
 } from '../src/index.js';
 
 function createMemoryCache() {
@@ -209,4 +212,112 @@ test('missing REST secret returns 503 no-key and upstream failure returns 502 ap
   assert.equal(failRes.status, 502);
   assert.equal((await failRes.json()).reason, 'api-error');
   assert.equal(cache.size(), 0);
+});
+
+test('/api/search enforces CORS, validates query and Gangnam bounds, caps to 10 items, and caches 10 minutes only', async () => {
+  // Param validation
+  assert.equal(parseAndValidateSearchParams(new URLSearchParams('')).reason, 'invalid-query');
+  assert.equal(parseAndValidateSearchParams(new URLSearchParams(`q=${'가'.repeat(61)}`)).reason, 'invalid-query');
+  assert.equal(parseAndValidateSearchParams(new URLSearchParams('q=대치&lat=35.1&lng=129.0')).reason, 'out-of-bounds');
+  assert.equal(parseAndValidateSearchParams(new URLSearchParams('q=대치&lat=abc&lng=127.06')).reason, 'invalid-coords');
+
+  const defaultValid = parseAndValidateSearchParams(new URLSearchParams('q=  은마   상가  '));
+  assert.equal(defaultValid.ok, true);
+  assert.equal(defaultValid.query, '은마 상가');
+  assert.equal(defaultValid.lat, GANGNAM_BOUNDS.defaultLat);
+  assert.equal(defaultValid.lng, GANGNAM_BOUNDS.defaultLng);
+
+  // Disallowed origin blocked on /api/search
+  const blocked = await handleRequest(
+    new Request('https://proxy.example.workers.dev/api/search?q=대치역', {
+      headers: { Origin: 'https://evil.example.com' },
+    }),
+    { KAKAO_REST_API_KEY: 'rest-secret' },
+    null,
+    { cache: null },
+  );
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers.get('Access-Control-Allow-Origin'), null);
+
+  // Allowed origin calls Kakao keyword REST with Gangnam rect, filters out-of-bounds docs, caps at 10, caches 10m
+  const cache = createMemoryCache();
+  const { ctx, flush } = createWaitUntilCtx();
+  let upstreamCalls = 0;
+  let capturedUrl = '';
+  let capturedAuth = '';
+
+  const docs = [];
+  for (let i = 0; i < 12; i++) {
+    docs.push({
+      id: String(2000 + i),
+      place_name: `대치 학원빌딩 ${i + 1}`,
+      address_name: `서울 강남구 대치동 9${i}0`,
+      road_address_name: `서울 강남구 도곡로 4${i}0`,
+      category_group_name: '학원',
+      y: String(37.4981234 + i * 0.0001),
+      x: String(127.0626789 + i * 0.0001),
+      distance: String(50 + i * 10),
+    });
+  }
+  // Include an out-of-bounds result (Busan) that must be filtered out
+  docs.unshift({
+    id: '99999',
+    place_name: '부산 대치학원',
+    address_name: '부산 해운대구',
+    road_address_name: '',
+    y: '35.1631',
+    x: '129.1635',
+    distance: '320000',
+  });
+
+  const mockFetch = async (url, init) => {
+    upstreamCalls += 1;
+    capturedUrl = url;
+    capturedAuth = init.headers.Authorization;
+    return new Response(JSON.stringify({ documents: docs }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const res1 = await handleRequest(
+    new Request('https://proxy.example.workers.dev/api/search?q=%EB%8C%80%EC%B9%98%20%ED%95%99%EC%9B%90', {
+      headers: { Origin: 'https://daechi-parking.private-apps.tossmini.com' },
+    }),
+    { KAKAO_REST_API_KEY: 'rest-secret' },
+    ctx,
+    { cache, fetchImpl: mockFetch },
+  );
+  await flush();
+
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get('X-Cache'), 'MISS');
+  assert.equal(res1.headers.get('Cache-Control'), `public, max-age=${CACHE_TTL_SECONDS}`);
+  assert.equal(res1.headers.get('Access-Control-Allow-Origin'), 'https://daechi-parking.private-apps.tossmini.com');
+  assert.equal(capturedAuth, 'KakaoAK rest-secret');
+  assert.match(capturedUrl, /v2\/local\/search\/keyword\.json/);
+  assert.match(capturedUrl, /rect=127%2C37\.45%2C127\.12%2C37\.55/);
+  assert.match(capturedUrl, /size=10/);
+
+  const body1 = await res1.json();
+  assert.equal(body1.status, 'ok');
+  assert.equal(body1.items.length, MAX_SEARCH_RESULTS);
+  assert.equal(body1.items.some((x) => x.placeId === '99999'), false, 'out-of-bounds result must be excluded');
+  // Coords rounded to 5 decimals
+  assert.equal(body1.items[0].lat, 37.49812);
+  assert.equal(body1.items[0].lng, 127.06268);
+
+  // Cache HIT with second allowed origin preserves per-origin ACAO without calling upstream
+  const res2 = await handleRequest(
+    new Request('https://proxy.example.workers.dev/api/search?q=%EB%8C%80%EC%B9%98%20%ED%95%99%EC%9B%90', {
+      headers: { Origin: 'https://daechi-parking.apps.tossmini.com' },
+    }),
+    { KAKAO_REST_API_KEY: 'rest-secret' },
+    ctx,
+    { cache, fetchImpl: mockFetch },
+  );
+  assert.equal(res2.status, 200);
+  assert.equal(res2.headers.get('X-Cache'), 'HIT');
+  assert.equal(res2.headers.get('Access-Control-Allow-Origin'), 'https://daechi-parking.apps.tossmini.com');
+  assert.equal(upstreamCalls, 1);
 });
