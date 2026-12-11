@@ -16,6 +16,7 @@ import {
   walkingMinutes,
   formatWon,
   formatLotFeeOneLine,
+  formatPublicLotCategory,
   getFreeMinutesBadgeText,
   getParkingMethodInfo,
   getCurrentKstHHMM,
@@ -568,8 +569,6 @@ function openAcademySheet(prefill = {}) {
     roadsideZones: ROADSIDE_ZONES,
     pickupTime: timeInfo.time,
     layers: { cctv: true, parking: true, roadside: false },
-    initialZoom: 2.2,
-    initialKakaoLevel: 3,
     onCenterChange: (coord) => {
       updatePickedCoord(coord.lat, coord.lng);
     },
@@ -714,7 +713,7 @@ function openAcademySheet(prefill = {}) {
           searchInputEl.blur();
         }
         pickerMap?.suppressNextTap(350);
-        pickerMap?.setCenter(item.lat, item.lng, { kakaoLevel: 3, svgZoom: 2.6 });
+        pickerMap?.setCenter(item.lat, item.lng, { kakaoLevel: 4, svgZoom: 1.8 });
         const outsideFallbackSvg =
           pickerMap?.getEngine() !== 'kakao' && !isInsideDaechiSvgBounds(item.lat, item.lng);
         const coordText = formatCoordPair(roundCoord5(item.lat), roundCoord5(item.lng));
@@ -738,7 +737,7 @@ function openAcademySheet(prefill = {}) {
       const lat = Number(jumpBtn.dataset.jumpLat);
       const lng = Number(jumpBtn.dataset.jumpLng);
       pickerMap?.suppressNextTap(300);
-      pickerMap?.setCenter(lat, lng, { kakaoLevel: 3, svgZoom: 2.2 });
+      pickerMap?.setCenter(lat, lng, { kakaoLevel: 4, svgZoom: 1.65 });
       updatePickedCoord(
         lat,
         lng,
@@ -770,12 +769,8 @@ function openAcademySheet(prefill = {}) {
 
 function renderParkingMethodBadge(methodInfo) {
   const m = methodInfo || getParkingMethodInfo(null);
-  const cls =
-    m.code === 'mechanical'
-      ? 'badge method-mech'
-      : m.code === 'self' || m.code === 'mixed'
-        ? 'badge method-self'
-        : 'badge method-unknown';
+  if (!m.verified) return '';
+  const cls = m.code === 'mechanical' ? 'badge method-mech' : 'badge method-self';
   return `<span class="${cls}" data-parking-method="${escapeHtml(m.code)}">${escapeHtml(m.label)}</span>`;
 }
 
@@ -792,6 +787,7 @@ function openLotDetailSheet(lot) {
   const origin = getOrigin();
   const isKakao = lot.kind === 'kakao';
   const methodInfo = lot.parkingMethodInfo || getParkingMethodInfo(lot);
+  const displayCategory = isKakao ? '민영 주차장' : lot.displayCategory || formatPublicLotCategory(lot.category);
   const freeBadge = lot.freeMinutesBadge ?? getFreeMinutesBadgeText(lot);
   const feeOneLine = lot.feeOneLine || formatLotFeeOneLine(lot);
   const kakaoUrl = isKakao ? getKakaoPlaceUrl(lot) : '';
@@ -806,29 +802,39 @@ function openLotDetailSheet(lot) {
 
   const availabilityBlock = isKakao
     ? `<div class="detail-cell"><span class="k">구분</span><span class="v">민영 주차장</span></div>
-       <div class="detail-cell"><span class="k">기준 위치 거리</span><span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span></div>
-       <div class="detail-cell"><span class="k">주차 방식</span><span class="v">${escapeHtml(methodInfo.label)}</span></div>
-       <div class="detail-cell"><span class="k">요금 안내</span><span class="v">카카오맵에서 확인</span></div>`
+       <div class="detail-cell"><span class="k">기준 위치 거리</span><span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span></div>${
+         methodInfo.verified
+           ? `<div class="detail-cell"><span class="k">주차 방식</span><span class="v">${escapeHtml(methodInfo.label)}</span></div>
+              <div class="detail-cell"><span class="k">요금 안내</span><span class="v">카카오맵에서 확인</span></div>`
+           : ''
+       }`
     : `<div class="detail-cell">
-         <span class="k">${lot.realtimeAvailable !== null ? '시영 실시간 잔여' : '총 주차 면수'}</span>
+         <span class="k">${lot.realtimeAvailable !== null ? '서울시 실시간 잔여' : '총 주차 면수'}</span>
          <span class="v">${lot.realtimeAvailable !== null ? `${lot.realtimeAvailable}면 / 총 ${lot.totalSpaces}면` : `총 ${lot.totalSpaces}면`}</span>
        </div>
        <div class="detail-cell">
          <span class="k">기준 위치 거리</span>
          <span class="v">${formatDistance(lot.distance)} (도보 ${lot.walkMin}분)</span>
-       </div>
-       <div class="detail-cell">
-         <span class="k">주차 방식</span>
-         <span class="v">${escapeHtml(methodInfo.label)}</span>
-       </div>
-       <div class="detail-cell">
-         <span class="k">무료 시간</span>
-         <span class="v">${freeBadge ? escapeHtml(freeBadge) : '별도 무료 없음 (0분)'}</span>
-       </div>`;
+       </div>${
+         methodInfo.verified
+           ? `<div class="detail-cell">
+                <span class="k">주차 방식</span>
+                <span class="v">${escapeHtml(methodInfo.label)}</span>
+              </div>
+              <div class="detail-cell">
+                <span class="k">무료 시간</span>
+                <span class="v">${freeBadge ? escapeHtml(freeBadge) : '별도 무료 없음 (0분)'}</span>
+              </div>`
+           : ''
+       }`;
+
+  const unverifiedMethodNoteHtml = !methodInfo.verified
+    ? `<p class="detail-method-note" data-detail-method="unknown">주차 방식: ${isKakao ? '제공 정보에 없음' : '공공데이터에 없음'}</p>`
+    : '';
 
   const publicNoteText =
     lot.hasRealtime && lot.realtimeAvailable === null
-      ? `서울시 시영 공영주차장(OA-21709 수록 · 현재 앱에서는 총 ${lot.totalSpaces}면과 요금 기준만 안내해요).`
+      ? `서울시 공영주차장(OA-21709 수록 · 현재 앱에서는 총 ${lot.totalSpaces}면과 요금 기준만 안내해요).`
       : lot.note || '';
 
   const wrap = openSheet(
@@ -840,12 +846,13 @@ function openLotDetailSheet(lot) {
        ${
          isKakao
            ? `<span class="badge kakao">민영 · 카카오맵</span>${renderParkingMethodBadge(methodInfo)}`
-           : `<span class="badge public">${lot.hasRealtime ? '시영 공영' : '공영주차장'}</span><span class="badge">${escapeHtml(lot.category)}</span>${renderParkingMethodBadge(methodInfo)}${freeBadge ? `<span class="badge free-highlight">${escapeHtml(freeBadge)}</span>` : ''}`
+           : `<span class="badge public">${escapeHtml(displayCategory)}</span>${renderParkingMethodBadge(methodInfo)}${freeBadge ? `<span class="badge free-highlight">${escapeHtml(freeBadge)}</span>` : ''}`
        }
      </div>
      <p class="lot-addr" style="margin:0 0 8px">${escapeHtml(lot.address)}</p>
 
      <div class="detail-grid">${availabilityBlock}</div>
+     ${unverifiedMethodNoteHtml}
 
      ${
        !isKakao
@@ -935,7 +942,7 @@ function renderOriginBanner() {
   const allowedRoadsideCount = ROADSIDE_ZONES.filter((z) => evaluateRoadsideZone(z, origin.pickupTime).allowedNow).length;
   const timeText = origin.isNowTime
     ? `지금 ${escapeHtml(origin.pickupTime)} 기준 (KST)`
-    : `${escapeHtml(origin.pickupTime)} 기준 (시각 변경)`;
+    : `${escapeHtml(origin.pickupTime)} 기준 (시각 변경, KST)`;
   return `
     <div class="origin-bar">
       <div class="origin-info">
@@ -995,7 +1002,7 @@ function renderParkingResultsInner(lots) {
       const feeLineHtml = !isKakao
         ? `<p class="lot-fee-line" data-lot-fee-line="public"><span class="lot-fee-label">요금</span><strong>${escapeHtml(feeOneLine || '현장 요금표 확인')}</strong></p>`
         : `<div class="lot-fee-line is-kakao" data-lot-fee-line="kakao">
-             <span class="lot-fee-kakao-text">민영 요금 미제공</span>
+             <span class="lot-fee-kakao-text">이 앱에는 민영 요금 정보가 없어요</span>
              ${
                kakaoUrl
                  ? `<a class="btn tonal sm kakao-fee-btn" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer">요금은 카카오맵에서</a>`
@@ -1019,7 +1026,9 @@ function renderParkingResultsInner(lots) {
           ? `<span class="badge realtime">잔여 ${lot.realtimeAvailable}면 / 총 ${lot.totalSpaces}면</span>`
           : `<span class="badge public">총 ${lot.totalSpaces}면</span>`;
 
-      const categoryBadge = isKakao ? '' : `<span class="badge">${escapeHtml(lot.category)}</span>`;
+      const categoryBadge = isKakao
+        ? ''
+        : `<span class="badge">${escapeHtml(lot.displayCategory || formatPublicLotCategory(lot.category))}</span>`;
       const methodBadge = renderParkingMethodBadge(methodInfo);
       const freeBadgeHtml = !isKakao && freeBadge ? `<span class="badge free-highlight">${escapeHtml(freeBadge)}</span>` : '';
 
@@ -1205,7 +1214,7 @@ function renderParkingTab() {
       <input id="searchInput" type="search" value="${escapeHtml(searchQuery)}" placeholder="주차장 이름, 도로명, 대치동 지번 검색" aria-label="주차장 검색" autocomplete="off" />
       <div class="seg-row" id="parkingFilterRow" role="group" aria-label="주차장 필터">
         <button class="pill soft ${filter === 'all' ? 'on' : ''}" data-filter="all">전체</button>
-        <button class="pill soft ${filter === 'realtime' ? 'on' : ''}" data-filter="realtime">시영 공영 (2곳)</button>
+        <button class="pill soft ${filter === 'realtime' ? 'on' : ''}" data-filter="realtime">서울시 공영 (2곳)</button>
         <button class="pill soft ${filter === 'public' ? 'on' : ''}" data-filter="public">공영만</button>
         <button class="pill soft ${filter === 'favorite' ? 'on' : ''}" data-filter="favorite">★ 즐겨찾기 (${state.favoritePublicIds.length + state.favoriteKakaoPlaces.length})</button>
       </div>
@@ -1406,8 +1415,8 @@ function renderMapTab() {
 
     <section class="card" id="mapCctvListCard">
       <div class="card-head">
-        <h2>${origin.isNowTime ? `지금 ${escapeHtml(origin.pickupTime)}` : escapeHtml(origin.pickupTime)} 유효 단속 CCTV (${activeCctvs.length}대)</h2>
-        <span class="badge ${activeCctvs.length > 0 ? 'red' : 'amber'}">전체 ${CCTVS.length}대 · 일부 24시간</span>
+        <h2>단속 CCTV 목록</h2>
+        <span class="badge ${activeCctvs.length > 0 ? 'red' : 'amber'}" id="mapCctvCountBadge">${escapeHtml(origin.pickupTime)} 유효 ${activeCctvs.length}대 / 전체 ${CCTVS.length}대</span>
       </div>
       ${activeCctvHtml}
       ${inactiveCctvHtml}
@@ -1504,7 +1513,7 @@ function renderWarningTab() {
   const timeStatusSummary =
     activeCctvCount > 0
       ? `<strong>${timeHeadingPrefix}</strong> 기준 대치동 고정형 CCTV <strong>${activeCctvCount}대</strong>가 운영 중이며, 기준 위치 300m 이내에 <strong>${nearbyActiveCctvCount}대</strong>가 있어요. 5분 이상 정차 시 운전자 탑승 상태에서도 단속돼요.`
-      : `<strong>${timeHeadingPrefix}</strong>은 일반 고정형 CCTV 운영 외 시간대(운영 중 <strong>0대</strong>)예요. 다만 대치동 학원가 일부 <strong>24시간 상시 단속 구간</strong>${count24h > 0 ? `(${count24h}곳)` : ''}과 아래 5대 즉시 단속 구역은 야간에도 단속돼요.`;
+      : `<strong>${timeHeadingPrefix}은</strong> 일반 고정형 CCTV 운영 외 시간대(운영 중 <strong>0대</strong>)예요. 다만 대치동 학원가 일부 <strong>24시간 상시 단속 구간</strong>${count24h > 0 ? `(${count24h}곳)` : ''}과 아래 5대 즉시 단속 구역은 야간에도 단속돼요.`;
 
   const timeStatusExtra =
     allowedRoadsideCount > 0

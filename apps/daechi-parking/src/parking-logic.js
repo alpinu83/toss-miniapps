@@ -95,6 +95,18 @@ export function getFreeMinutesBadgeText(lot) {
 }
 
 /**
+ * 공공데이터 원자료의 축약 구분("구영 노상", "시영 노외" 등)을
+ * 필터 표기와 맞춘 전체 명칭("구청 공영 노상", "서울시 공영 노외" 등)으로 변환한다.
+ */
+export function formatPublicLotCategory(category) {
+  const raw = String(category || '').trim();
+  if (!raw) return '공영주차장';
+  if (raw.startsWith('구영')) return raw.replace(/^구영/, '구청 공영');
+  if (raw.startsWith('시영')) return raw.replace(/^시영/, '서울시 공영');
+  return raw;
+}
+
+/**
  * 공공데이터 등 출처로 확인된 주차 방식(자주식/기계식)만 반환한다.
  * 출처 필드가 없으면 임의 추정하지 않고 미확인으로 반환한다.
  */
@@ -251,6 +263,7 @@ export function mergeParkingResults(publicLots, kakaoPlaces, origin, { query = '
     return {
       ...lot,
       kind: 'public',
+      displayCategory: formatPublicLotCategory(lot.category),
       distance,
       walkMin: walkingMinutes(distance),
       shortFees: estimateShortStayFees(lot),
@@ -298,7 +311,7 @@ export function mergeParkingResults(publicLots, kakaoPlaces, origin, { query = '
   const q = String(query || '').trim().toLowerCase();
   if (q) {
     merged = merged.filter((item) => {
-      const hay = `${item.name} ${item.address} ${item.category} ${item.note || ''}`.toLowerCase();
+      const hay = `${item.name} ${item.address} ${item.category} ${item.displayCategory || ''} ${item.note || ''}`.toLowerCase();
       return hay.includes(q);
     });
   }

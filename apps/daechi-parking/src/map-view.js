@@ -3,7 +3,7 @@
 // 2) 예비 엔진: 고품질 확대·이동 SVG 지도 (1x~4x 줌, +/- 버튼, 두 손가락 핀치 줌, 드래그 이동, 길게 누르기)
 //    — 토스 WebView 등에서 SDK 로드 실패·키 미설정 시에도 빈 화면 없이 즉시 동작하며 이유 코드를 표시한다.
 
-import { evaluateCctvStatus, evaluateRoadsideZone } from './parking-logic.js';
+import { evaluateCctvStatus, evaluateRoadsideZone, haversineMeters } from './parking-logic.js';
 import { getKakaoJsKey, loadKakaoMapSdk } from './kakao-places.js';
 import { GANGNAM_BOUNDS, roundCoord5 } from './store.js';
 
@@ -114,6 +114,86 @@ export function getSvgViewBox(vp) {
 export function getSvgCenterCoord(vp) {
   const cur = clampSvgViewport(vp);
   return unprojectSvgPoint(cur.cx, cur.cy);
+}
+
+export function isPointInSvgViewport(vp, lat, lng, marginRatio = 0.04) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  const cur = clampSvgViewport(vp);
+  const p = projectCoord(lat, lng);
+  const halfW = (SVG_W / (2 * cur.zoom)) * (1 - Math.max(0, Math.min(0.45, marginRatio)));
+  const halfH = (SVG_H / (2 * cur.zoom)) * (1 - Math.max(0, Math.min(0.45, marginRatio)));
+  return Math.abs(p.x - cur.cx) <= halfW && Math.abs(p.y - cur.cy) <= halfH;
+}
+
+/**
+ * 기준 위치(origin)와 가장 가까운 대상 마커(targets 중 최단거리 1곳 이상)가
+ * 첫 화면에 함께 들어오도록 카카오맵 레벨과 SVG 예비 지도 줌을 계산한다.
+ */
+export function computeInitialMapView({
+  origin,
+  targets = [],
+  mode = 'explore',
+  containerWidth,
+  containerHeight,
+} = {}) {
+  const defaultWidth = 320;
+  const defaultHeight = mode === 'picker' ? 196 : mode === 'parking' ? 240 : 310;
+  const width = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : defaultWidth;
+  const height = Number.isFinite(containerHeight) && containerHeight > 0 ? containerHeight : defaultHeight;
+
+  const minKakaoLevel = 4;
+  const maxSvgZoom = mode === 'picker' ? 1.65 : mode === 'parking' ? 1.4 : 1.35;
+
+  const validTargets = (targets || []).filter(
+    (t) => Number.isFinite(t?.lat) && Number.isFinite(t?.lng),
+  );
+  if (!origin || !Number.isFinite(origin.lat) || !Number.isFinite(origin.lng) || !validTargets.length) {
+    return {
+      kakaoLevel: mode === 'parking' ? 5 : minKakaoLevel,
+      svgZoom: maxSvgZoom,
+      nearestTarget: null,
+    };
+  }
+
+  let nearestTarget = validTargets[0];
+  let nearestDist = haversineMeters(origin.lat, origin.lng, nearestTarget.lat, nearestTarget.lng);
+  for (let i = 1; i < validTargets.length; i += 1) {
+    const d = haversineMeters(origin.lat, origin.lng, validTargets[i].lat, validTargets[i].lng);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearestTarget = validTargets[i];
+    }
+  }
+
+  // 1) 카카오맵 배율 계산: Lv.3 ≈ 1 m/px, Lv.4 ≈ 2 m/px, Lv.5 ≈ 4 m/px, Lv.6 ≈ 8 m/px
+  const cosLat = Math.cos((origin.lat * Math.PI) / 180);
+  const dxMeters = Math.abs(nearestTarget.lng - origin.lng) * 111000 * cosLat;
+  const dyMeters = Math.abs(nearestTarget.lat - origin.lat) * 111000;
+  const usableHalfW = Math.max(40, (width / 2) * 0.72);
+  const usableHalfH = Math.max(40, (height / 2) * 0.72);
+  const reqMpp = Math.max(dxMeters / usableHalfW, dyMeters / usableHalfH);
+  const fitLevel = reqMpp > 0 ? Math.ceil(Math.log2(reqMpp) + 3) : minKakaoLevel;
+  const kakaoLevel = Math.max(minKakaoLevel, Math.min(7, fitLevel));
+
+  // 2) SVG 예비 지도 줌 계산 (preserveAspectRatio="xMidYMid slice" 크롭 비율 반영)
+  const p0 = projectCoord(origin.lat, origin.lng);
+  const p1 = projectCoord(nearestTarget.lat, nearestTarget.lng);
+  const dxSvg = Math.abs(p1.x - p0.x);
+  const dySvg = Math.abs(p1.y - p0.y);
+  const svgAspect = SVG_W / SVG_H;
+  const boxAspect = width / height;
+  const visibleScaleX = boxAspect < svgAspect ? boxAspect / svgAspect : 1;
+  const visibleScaleY = boxAspect > svgAspect ? svgAspect / boxAspect : 1;
+  const maxZoomX = dxSvg > 0 ? (0.76 * visibleScaleX * SVG_W) / (2 * dxSvg) : maxSvgZoom;
+  const maxZoomY = dySvg > 0 ? (0.76 * visibleScaleY * SVG_H) / (2 * dySvg) : maxSvgZoom;
+  const rawZoom = Math.min(maxSvgZoom, maxZoomX, maxZoomY);
+  const svgZoom = Math.max(SVG_MIN_ZOOM, Math.min(SVG_MAX_ZOOM, Math.floor(rawZoom * 20) / 20));
+
+  return {
+    kakaoLevel,
+    svgZoom,
+    nearestTarget,
+  };
 }
 
 export function describeMapStatus(mode, reason = '') {
@@ -376,8 +456,8 @@ export function mountInteractiveMap(
     layers = { cctv: true, parking: true, roadside: true },
     selectedPinId = null,
     filterByActiveTime = false,
-    initialZoom = mode === 'picker' ? 2.0 : mode === 'parking' ? 1.5 : 1.35,
-    initialKakaoLevel = mode === 'picker' ? 3 : 4,
+    initialZoom,
+    initialKakaoLevel,
     apiKey,
     onSelectPin,
     onCenterChange,
@@ -396,6 +476,7 @@ export function mountInteractiveMap(
     lng: roundCoord5(currentOrigin.lng),
   };
   let hasExplicitCenter = true;
+  let userHasInteracted = false;
   let programmaticMove = false;
   let programmaticTimer = null;
   let suppressTapUntil = 0;
@@ -404,12 +485,69 @@ export function mountInteractiveMap(
   let currentPickupTime = pickupTime;
   let pickCrosshairVisible = mode === 'picker';
 
+  function getAutoFitTargets() {
+    if (mode === 'parking') {
+      return currentPublicLots.length ? currentPublicLots : currentPrivateLots;
+    }
+    if (mode === 'picker') {
+      const list = [];
+      if (currentLayers.parking) list.push(...currentPublicLots, ...currentPrivateLots);
+      if (currentLayers.cctv) {
+        list.push(
+          ...(cctvs || []).filter(
+            (c) => !currentFilterByActiveTime || evaluateCctvStatus(c, currentPickupTime).active,
+          ),
+        );
+      }
+      if (currentLayers.roadside) {
+        list.push(
+          ...(roadsideZones || []).filter(
+            (z) => !currentFilterByActiveTime || evaluateRoadsideZone(z, currentPickupTime).allowedNow,
+          ),
+        );
+      }
+      return list;
+    }
+    return [];
+  }
+
+  function getMeasuredBoxSize() {
+    const rect =
+      typeof container.getBoundingClientRect === 'function'
+        ? container.getBoundingClientRect()
+        : null;
+    const width = rect && rect.width > 0 ? rect.width : 320;
+    const height =
+      mode === 'picker' ? 196 : mode === 'parking' ? 240 : rect && rect.height > 0 ? rect.height : 310;
+    return { width, height };
+  }
+
+  const shouldAutoFit = (mode === 'parking' || mode === 'picker') && initialKakaoLevel === undefined;
+  const initialBox = getMeasuredBoxSize();
+  const autoView = computeInitialMapView({
+    origin: currentOrigin,
+    targets: getAutoFitTargets(),
+    mode,
+    containerWidth: initialBox.width,
+    containerHeight: initialBox.height,
+  });
+  const resolvedInitialZoom = Number.isFinite(initialZoom)
+    ? initialZoom
+    : mode === 'parking' || mode === 'picker'
+      ? autoView.svgZoom
+      : 1.35;
+  const resolvedInitialKakaoLevel = Number.isFinite(initialKakaoLevel)
+    ? initialKakaoLevel
+    : mode === 'parking' || mode === 'picker'
+      ? autoView.kakaoLevel
+      : 4;
+
   let engine = 'loading'; // 'loading' | 'kakao' | 'svg'
   let fallbackReason = '';
   let svgViewport = createSvgViewport({
     centerLat: currentOrigin.lat,
     centerLng: currentOrigin.lng,
-    zoom: initialZoom,
+    zoom: resolvedInitialZoom,
   });
 
   function beginProgrammaticMove(durationMs = 320) {
@@ -623,6 +761,41 @@ export function mountInteractiveMap(
       const lv = typeof kakaoMap.getLevel === 'function' ? kakaoMap.getLevel() : 4;
       const shouldShow = kakaoOverlayMeta.length > 0 && inBoundsCount === 0 && lv < 6;
       emptyHintEl.hidden = !shouldShow;
+    }
+  }
+
+  function ensureNearestTargetInKakaoBounds() {
+    if (destroyed || !shouldAutoFit || userHasInteracted || engine !== 'kakao' || !kakaoMap) return;
+    if (typeof kakaoMap.getBounds !== 'function' || typeof kakaoMap.getLevel !== 'function' || typeof kakaoMap.setLevel !== 'function') {
+      return;
+    }
+    const targets = getAutoFitTargets();
+    if (!targets.length) return;
+    const center = getCurrentCenter();
+    const { nearestTarget } = computeInitialMapView({
+      origin: center,
+      targets,
+      mode,
+    });
+    if (!nearestTarget) return;
+
+    for (let step = 0; step < 4; step += 1) {
+      const bounds = kakaoMap.getBounds();
+      const sw = bounds?.getSouthWest?.();
+      const ne = bounds?.getNorthEast?.();
+      if (!sw || !ne) break;
+      const inBounds =
+        nearestTarget.lat >= sw.getLat() &&
+        nearestTarget.lat <= ne.getLat() &&
+        nearestTarget.lng >= sw.getLng() &&
+        nearestTarget.lng <= ne.getLng();
+      const curLv = kakaoMap.getLevel();
+      if (inBounds || curLv >= 7) break;
+      beginProgrammaticMove(320);
+      kakaoMap.setLevel(curLv + 1);
+      if (kakaoInstance && typeof kakaoMap.setCenter === 'function') {
+        kakaoMap.setCenter(new kakaoInstance.maps.LatLng(center.lat, center.lng));
+      }
     }
   }
 
@@ -928,6 +1101,7 @@ export function mountInteractiveMap(
   container.addEventListener('click', (e) => {
     const zoomBtn = e.target.closest('[data-map-zoom]');
     if (zoomBtn) {
+      userHasInteracted = true;
       const dir = zoomBtn.dataset.mapZoom;
       if (engine === 'kakao' && kakaoMap) {
         const cur = kakaoMap.getLevel();
@@ -968,7 +1142,22 @@ export function mountInteractiveMap(
 
     const recenterBtn = e.target.closest('[data-map-recenter]');
     if (recenterBtn) {
-      setCenter(currentOrigin.lat, currentOrigin.lng);
+      if (mode === 'parking') {
+        const box = getMeasuredBoxSize();
+        const fit = computeInitialMapView({
+          origin: currentOrigin,
+          targets: getAutoFitTargets(),
+          mode,
+          containerWidth: box.width,
+          containerHeight: box.height,
+        });
+        setCenter(currentOrigin.lat, currentOrigin.lng, {
+          kakaoLevel: fit.kakaoLevel,
+          svgZoom: fit.svgZoom,
+        });
+      } else {
+        setCenter(currentOrigin.lat, currentOrigin.lng);
+      }
       if (typeof onCenterChange === 'function') {
         onCenterChange({ lat: roundCoord5(currentOrigin.lat), lng: roundCoord5(currentOrigin.lng) });
       }
@@ -1046,7 +1235,7 @@ export function mountInteractiveMap(
       beginProgrammaticMove(320);
       const map = new kakao.maps.Map(kakaoHost, {
         center: new kakao.maps.LatLng(center.lat, center.lng),
-        level: initialKakaoLevel,
+        level: resolvedInitialKakaoLevel,
       });
       if (typeof map.setDraggable === 'function') map.setDraggable(true);
       if (typeof map.setZoomable === 'function') map.setZoomable(true);
@@ -1058,10 +1247,12 @@ export function mountInteractiveMap(
 
       if (kakao.maps.event && typeof kakao.maps.event.addListener === 'function') {
         kakao.maps.event.addListener(map, 'dragstart', () => {
+          userHasInteracted = true;
           clearProgrammaticMove();
           hasExplicitCenter = false;
         });
         kakao.maps.event.addListener(map, 'zoom_changed', () => {
+          if (!programmaticMove) userHasInteracted = true;
           syncKakaoOverlaysAfterZoom();
         });
         kakao.maps.event.addListener(map, 'center_changed', () => {
@@ -1075,6 +1266,7 @@ export function mountInteractiveMap(
           kakao.maps.event.addListener(map, 'click', (mouseEvent) => {
             if (Date.now() < suppressTapUntil) return;
             if (mouseEvent?.latLng) {
+              userHasInteracted = true;
               const lat = roundCoord5(mouseEvent.latLng.getLat());
               const lng = roundCoord5(mouseEvent.latLng.getLng());
               setCenter(lat, lng);
@@ -1087,6 +1279,7 @@ export function mountInteractiveMap(
       }
 
       renderStatusBar();
+      ensureNearestTargetInKakaoBounds();
       renderKakaoOverlays();
       updateZoomBadge();
       // 컨테이너 표시 직후 타일 크기 보정 (초기 center가 아닌 최신 목표 중심으로 유지)
@@ -1096,6 +1289,7 @@ export function mountInteractiveMap(
           beginProgrammaticMove(250);
           kakaoMap.relayout();
           kakaoMap.setCenter(new kakao.maps.LatLng(latest.lat, latest.lng));
+          ensureNearestTargetInKakaoBounds();
           syncKakaoOverlaysAfterZoom();
         }
       }, 60);
@@ -1132,7 +1326,7 @@ export function mountInteractiveMap(
     svgViewport = createSvgViewport({
       centerLat: nextLat,
       centerLng: nextLng,
-      zoom: svgZoom ?? Math.max(svgViewport.zoom, mode === 'picker' ? 2.2 : 1.8),
+      zoom: svgZoom ?? Math.max(svgViewport.zoom, mode === 'picker' ? 1.65 : mode === 'parking' ? 1.3 : 1.6),
     });
     if (engine === 'kakao' && kakaoMap && kakaoInstance) {
       const pos = new kakaoInstance.maps.LatLng(nextLat, nextLng);
@@ -1199,6 +1393,8 @@ export function mountInteractiveMap(
     getEngine: () => engine,
     getFallbackReason: () => fallbackReason,
     getCenter: getCurrentCenter,
+    getViewport: () => ({ ...svgViewport }),
+    getKakaoLevel: () => (engine === 'kakao' && kakaoMap ? kakaoMap.getLevel() : null),
     setCenter,
     suppressNextTap,
     isProgrammaticMoving: () => programmaticMove,
