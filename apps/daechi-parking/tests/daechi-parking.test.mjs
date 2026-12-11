@@ -9,6 +9,7 @@ import {
   calculateStayFee,
   estimateShortStayFees,
   formatLotFeeOneLine,
+  formatPublicLotCategory,
   getFreeMinutesBadgeText,
   getParkingMethodInfo,
   getCurrentKstHHMM,
@@ -53,6 +54,8 @@ import {
   panSvgViewport,
   getSvgViewBox,
   getSvgCenterCoord,
+  isPointInSvgViewport,
+  computeInitialMapView,
   describeMapStatus,
   renderDaechiSvgMarkup,
   mountInteractiveMap,
@@ -1454,4 +1457,153 @@ test('⑤ enforcement time defaults to current KST, filters active CCTV & roadsi
   assert.match(mainText, /id="resetTimeNowBtn"/);
   assert.match(mainText, /function openTimeSheet\(\)/);
   assert.match(mainText, /filterByActiveTime:\s*true/);
+});
+
+test('QA 12/11 ①②③④⑥: hide unverified method badge, softer private fee copy, unified CCTV count, KST+spacing, and full public category labels', () => {
+  // ⑥ 구영/시영 축약 → 필터 표기와 맞춘 전체 명칭
+  assert.equal(formatPublicLotCategory('구영 노상'), '구청 공영 노상');
+  assert.equal(formatPublicLotCategory('구영 노외'), '구청 공영 노외');
+  assert.equal(formatPublicLotCategory('시영 노상'), '서울시 공영 노상');
+  assert.equal(formatPublicLotCategory('시영 노외'), '서울시 공영 노외');
+
+  // 원자료(parking-data.json)는 수정하지 않고, 병합 결과의 displayCategory와 검색만 확장
+  assert.ok(dataset.publicLots.some((l) => l.category === '구영 노상'));
+  assert.ok(dataset.publicLots.some((l) => l.category === '시영 노외'));
+  const searchedByFullLabel = mergeParkingResults(dataset.publicLots, [], dataset.hubs[0], { query: '구청 공영' });
+  assert.equal(searchedByFullLabel.length, 12);
+  assert.ok(searchedByFullLabel.every((l) => l.displayCategory.startsWith('구청 공영')));
+
+  const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(appRoot, 'src/style.css'), 'utf8');
+
+  // ① 출처 미확인 주차 방식 배지는 카드·상세 모두 숨김, 상세에 한 줄 안내만
+  assert.match(mainText, /function renderParkingMethodBadge\(methodInfo\)\s*\{[\s\S]*?if\s*\(!m\.verified\)\s*return\s*'';/);
+  assert.match(mainText, /주차 방식:\s*\$\{isKakao\s*\?\s*'제공 정보에 없음'\s*:\s*'공공데이터에 없음'\}/);
+  assert.match(cssText, /\.detail-method-note\s*\{/);
+
+  // ② 민영 노란 박스 문구 개선 및 축소
+  assert.doesNotMatch(mainText, /민영 요금 미제공/);
+  assert.match(mainText, /이 앱에는 민영 요금 정보가 없어요/);
+  assert.match(mainText, /요금은 카카오맵에서/);
+
+  // ③ 단속 지도 목록 상단 "전체 57대 · 일부 24시간" 제거 → "○○:○○ 유효 N대 / 전체 57대"
+  assert.doesNotMatch(mainText, /전체 \$\{CCTVS\.length\}대 · 일부 24시간/);
+  assert.match(mainText, /id="mapCctvCountBadge">\$\{escapeHtml\(origin\.pickupTime\)\} 유효 \$\{activeCctvs\.length\}대 \/ 전체 \$\{CCTVS\.length\}대/);
+
+  // ④ 시각 변경 상태 표기 KST 유지 + "23:30은" 조사 붙여쓰기
+  assert.match(mainText, /기준 \(시각 변경, KST\)/);
+  assert.match(mainText, /<strong>\$\{timeHeadingPrefix\}은<\/strong>/);
+  assert.doesNotMatch(mainText, /<\/strong>은\s/);
+
+  // ⑥ 필터 라벨도 서울시 공영으로 통일
+  assert.match(mainText, />서울시 공영 \(2곳\)</);
+  assert.doesNotMatch(mainText, />시영 공영 \(2곳\)</);
+});
+
+test('QA 12/11 ⑤: parking initial map auto-fits nearest public lot and picker opens at marker-visible zoom', async () => {
+  // 1) 기본 기준 위치(HUBS[0])와 피클 QA 좌표(37.49704, 127.06649) 모두에서 가장 가까운 공영 1곳 이상이 첫 화면에 포함
+  for (const origin of [dataset.hubs[0], { lat: 37.49704, lng: 127.06649 }]) {
+    const view = computeInitialMapView({
+      origin,
+      targets: dataset.publicLots,
+      mode: 'parking',
+      containerWidth: 320,
+      containerHeight: 240,
+    });
+    assert.ok(view.nearestTarget, 'must pick nearest public lot');
+    assert.ok(view.kakaoLevel >= 5, `320x240 parking map at ${origin.lat},${origin.lng} must widen to Lv.5+ (got Lv.${view.kakaoLevel})`);
+    const vp = createSvgViewport({ centerLat: origin.lat, centerLng: origin.lng, zoom: view.svgZoom });
+    assert.equal(
+      isPointInSvgViewport(vp, view.nearestTarget.lat, view.nearestTarget.lng, 0.08),
+      true,
+      `nearest public lot (${view.nearestTarget.name}) must be visible inside initial SVG viewport`,
+    );
+  }
+
+  // 2) 위치 변경(picker) 창도 Lv.3 빈 화면이 아닌 마커가 보이는 Lv.4 이상으로 시작
+  const pickerView = computeInitialMapView({
+    origin: { lat: 37.49704, lng: 127.06649 },
+    targets: [...dataset.publicLots, ...dataset.cctvs],
+    mode: 'picker',
+    containerWidth: 320,
+    containerHeight: 196,
+  });
+  assert.ok(pickerView.kakaoLevel >= 4, `picker must open at Lv.4+ (got Lv.${pickerView.kakaoLevel})`);
+  const pickerVp = createSvgViewport({ centerLat: 37.49704, centerLng: 127.06649, zoom: pickerView.svgZoom });
+  assert.equal(
+    isPointInSvgViewport(pickerVp, pickerView.nearestTarget.lat, pickerView.nearestTarget.lng, 0.08),
+    true,
+    'picker initial SVG viewport must include at least one marker',
+  );
+
+  // 3) Kakao Map getBounds()에 가장 가까운 공영이 안 들어가면 자동으로 레벨을 한 단계씩 넓혀 포함
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  let kakaoLevel = 4;
+  const makeLatLng = (lat, lng) => ({ getLat: () => lat, getLng: () => lng });
+
+  globalThis.window = {
+    kakao: {
+      maps: {
+        LatLng: function LatLng(lat, lng) {
+          return makeLatLng(lat, lng);
+        },
+        Map: function KakaoMap(_host, opts) {
+          kakaoLevel = opts.level;
+          return {
+            setDraggable() {},
+            setZoomable() {},
+            getLevel: () => kakaoLevel,
+            getCenter: () => opts.center,
+            getBounds: () => {
+              // 실제 카카오맵 축척 근사: Lv.4는 반경 ~0.0018도, Lv.5는 ~0.0036도, Lv.6은 ~0.0072도
+              const span = 0.0018 * Math.pow(2, kakaoLevel - 4);
+              const cLat = opts.center.getLat();
+              const cLng = opts.center.getLng();
+              return {
+                getSouthWest: () => makeLatLng(cLat - span, cLng - span),
+                getNorthEast: () => makeLatLng(cLat + span, cLng + span),
+              };
+            },
+            setLevel(lv) {
+              kakaoLevel = lv;
+            },
+            setCenter() {},
+            relayout() {},
+          };
+        },
+        CustomOverlay: function CustomOverlay() {
+          return { setMap() {}, getMap: () => ({}) };
+        },
+        Circle: function Circle() {
+          return { setMap() {}, getMap: () => ({}) };
+        },
+        event: { addListener() {} },
+      },
+    },
+  };
+  globalThis.document = {
+    createElement: (tag) => createMiniElement(tag),
+  };
+
+  try {
+    const host = createMiniElement('div');
+    const ctrl = mountInteractiveMap(host, {
+      mode: 'parking',
+      origin: { lat: 37.49704, lng: 127.06649 },
+      publicLots: dataset.publicLots,
+      privateLots: [],
+      layers: { cctv: false, parking: true, roadside: false },
+      apiKey: 'mock-key',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.getEngine(), 'kakao');
+    assert.ok(ctrl.getKakaoLevel() >= 5, `parking map Kakao level must be >= 5 so nearest public lot fits (got ${ctrl.getKakaoLevel()})`);
+    ctrl.destroy();
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
 });
