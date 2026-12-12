@@ -1350,3 +1350,56 @@ select:focus {
   padding-bottom: env(safe-area-inset-bottom);
   z-index: 40;
 }
+
+/* 12/12 보완: 가장 가까운 공영 요약, 다음 허용 시각, 하원 시각 요금, 민영 요금 줄 회색 한 줄 */
+.nearest-card {
+  padding: 12px 14px;
+  border: 1px solid var(--blue-weak);
+}
+.nearest-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.nearest-k {
+  margin: 0;
+  font-size: 12px;
+  color: var(--sub);
+}
+.nearest-name {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  word-break: keep-all;
+}
+.nearest-sub {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.next-opening {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--green-weak);
+  color: #05603a;
+  font-size: 13.5px;
+}
+.time-fee-note {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--sub);
+  line-height: 1.5;
+  word-break: keep-all;
+}
+.lot-fee-line.is-kakao {
+  background: #f9fafb;
+  border-color: var(--line);
+  padding: 3px 8px;
+}
+.lot-fee-kakao-text {
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}

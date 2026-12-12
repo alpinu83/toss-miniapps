@@ -313,6 +313,119 @@ export function searchAcademies(
   });
 }
 
+// ---------- 학원 검색: 정렬·금액 구간·주당 시간 구간·학원 단위 묶기 (12/11 대표님 지시) ----------
+export const SEARCH_SORTS = [
+  { id: 'fee-asc', label: '낮은 금액순' },
+  { id: 'fee-desc', label: '높은 금액순' },
+  { id: 'name', label: '이름순' },
+  { id: 'hourly-asc', label: '시간당 금액 낮은순' },
+];
+
+export const FEE_BANDS = [
+  { id: 'all', label: '금액 전체', min: 0, max: Infinity },
+  { id: 'lt30', label: '30만 원 미만', min: 0, max: 300000 },
+  { id: '30to50', label: '30~50만 원', min: 300000, max: 500000 },
+  { id: 'gte50', label: '50만 원 이상', min: 500000, max: Infinity },
+];
+
+export const WEEKLY_HOUR_BANDS = [
+  { id: 'all', label: '수업시간 전체', min: 0, max: Infinity },
+  { id: 'lt4', label: '주 4시간 미만', min: 0, max: 4 },
+  { id: '4to8', label: '주 4~8시간', min: 4, max: 8 },
+  { id: 'gte8', label: '주 8시간 이상', min: 8, max: Infinity },
+];
+
+/** 신고 월 수업분을 주당 시간으로 환산한다(월 평균 주수 기준). 신고 자료에 "주 몇 회"는 없다. */
+export function weeklyHours(item) {
+  const mins = Number(item?.monthlyMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return 0;
+  return mins / 60 / MARKET_FILTER_RULES.WEEKS_PER_MONTH;
+}
+
+export function hourlyFee(item) {
+  const perMin = getPerMinuteFee(item);
+  return perMin > 0 ? perMin * 60 : 0;
+}
+
+function inBand(value, band) {
+  if (!band || band.id === 'all') return true;
+  return value >= band.min && value < band.max;
+}
+
+export function filterByBands(items, { feeBand = 'all', hourBand = 'all' } = {}) {
+  const fb = FEE_BANDS.find((b) => b.id === feeBand);
+  const hb = WEEKLY_HOUR_BANDS.find((b) => b.id === hourBand);
+  return (items || []).filter((item) => {
+    if (!inBand(item.monthlyFee, fb)) return false;
+    if (hb && hb.id !== 'all') {
+      const wh = weeklyHours(item);
+      if (!wh || !inBand(wh, hb)) return false;
+    }
+    return true;
+  });
+}
+
+export function academyKey(item) {
+  return `${item?.name || ''}|${item?.address || ''}`;
+}
+
+/**
+ * 강좌 목록을 학원·교습소 단위로 묶고 정렬한다.
+ * 정렬 기준: 낮은 금액순(묶음 최저가), 높은 금액순(묶음 최고가), 이름순(가나다), 시간당 금액 낮은순(묶음 최저 시간당 금액).
+ */
+export function groupByAcademy(courses, sort = 'fee-asc') {
+  const map = new Map();
+  for (const c of courses || []) {
+    const key = academyKey(c);
+    if (!map.has(key)) map.set(key, { key, name: c.name, address: c.address, type: c.type, asOf: c.asOf, courses: [] });
+    map.get(key).courses.push(c);
+  }
+  const groups = [...map.values()].map((g) => {
+    const sorted = g.courses.slice().sort((a, b) => a.monthlyFee - b.monthlyFee);
+    const hourly = sorted.map(hourlyFee).filter((v) => v > 0);
+    return {
+      ...g,
+      courses: sorted,
+      first: sorted[0],
+      minFee: sorted[0].monthlyFee,
+      maxFee: sorted[sorted.length - 1].monthlyFee,
+      minHourly: hourly.length ? Math.min(...hourly) : 0,
+      subjects: [...new Set(sorted.map((c) => c.subject))],
+    };
+  });
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ko');
+  const cmp = {
+    'fee-asc': (a, b) => a.minFee - b.minFee || byName(a, b),
+    'fee-desc': (a, b) => b.maxFee - a.maxFee || byName(a, b),
+    name: byName,
+    'hourly-asc': (a, b) => (a.minHourly || Infinity) - (b.minHourly || Infinity) || byName(a, b),
+  }[sort] || ((a, b) => a.minFee - b.minFee);
+  return groups.sort(cmp);
+}
+
+/**
+ * 같은 학원 안에서 강좌명이 같은데 금액이 다른 행을 찾아 구분 라벨을 붙인다.
+ * 신고 자료에 있는 값(월 수업시간)만 쓴다. 반환: Map<id, label>
+ */
+export function sameNameCourseLabels(courses) {
+  const byName = new Map();
+  for (const c of courses || []) {
+    const k = String(c.course || '').trim();
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(c);
+  }
+  const labels = new Map();
+  for (const list of byName.values()) {
+    if (list.length < 2 || new Set(list.map((c) => c.monthlyFee)).size < 2) continue;
+    const minutesDiffer = new Set(list.map((c) => c.monthlyMinutes)).size > 1;
+    for (const c of list) {
+      const hours = Number(c.monthlyMinutes) || 0;
+      labels.set(c.id, minutesDiffer && hours > 0 ? '같은 이름 · 수업시간 다른 반' : '같은 이름 · 금액 다른 반');
+    }
+  }
+  return labels;
+}
+
 /**
  * 특정 학원·교습소의 전체 신고 강좌를 정규(시세 반영) / 제외(단기·이상값)로 나누어 반환한다.
  */

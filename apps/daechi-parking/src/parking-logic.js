@@ -433,3 +433,86 @@ export function evaluateRoadsideZone(zone, timeHHMM) {
   }
   return { allowedNow: false, matchedLabel: '' };
 }
+
+// ---------- 12/12 보완: 하원 시각 기준 요금 표시 ----------
+
+/** 한국 시간 기준 요일(0=일 ~ 6=토). */
+export function getKstDay(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  return new Date(d.getTime() + 9 * 60 * 60 * 1000).getUTCDay();
+}
+
+function parseHoursRange(text) {
+  const m = String(text || '').match(/(\d{1,2}):(\d{2})\s*~\s*(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return { start: Number(m[1]) * 60 + Number(m[2]), end: Number(m[3]) * 60 + Number(m[4]) };
+}
+
+// 강남구 구영 공영노외 야간 50% 감면(20:00~08:00, 2026-07-16 시행). 1~3급지(5분당 200~400원)만, 4급지(5분당 100원)·시영·민영·노상은 대상 아님.
+// 근거: 강남구 보도자료 https://www.gangnam.go.kr/board/B_000031/1075204/view.do?mid=ID01_0313 (2026-07-15),
+//       강남구도시관리공단 요금표 https://park.gncity.or.kr/user/html/parkingFee.html
+export const GANGNAM_NIGHT_DISCOUNT = Object.freeze({ start: 20 * 60, end: 8 * 60, rate: 0.5, since: '2026-07-16' });
+
+/**
+ * 하원 시각(HH:MM) 기준 공영주차장 요금 상태.
+ * - 노상 공영: 데이터의 평일 운영시간(예: 09:00~19:00) 밖이면 0원(평일만 판정, 주말·공휴일은 데이터가 없어 현장 표지판 확인)
+ * - 구영 노외(1~3급지): 20:00~08:00이면 야간 50% 감면 요금
+ * 반환: { kind: 'free-offhours' | 'night-discount' | 'weekend-check' | null, label, hourFee }
+ */
+export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
+  const none = { kind: null, label: '', hourFee: null };
+  if (!lot || lot.kind === 'kakao') return none;
+  const mins = parseHHMM(timeHHMM);
+  if (mins === null) return none;
+  const category = String(lot.category || '');
+  const isWeekend = kstDay === 0 || kstDay === 6;
+
+  if (category.includes('노상')) {
+    const range = parseHoursRange(lot.operatingHours);
+    if (!range || range.start >= range.end) return none;
+    if (isWeekend) {
+      return { kind: 'weekend-check', label: '주말 요금은 현장 표지판 확인', hourFee: null };
+    }
+    if (mins < range.start || mins >= range.end) {
+      return { kind: 'free-offhours', label: `${timeHHMM} 운영시간 밖 · 0원`, hourFee: 0 };
+    }
+    return none;
+  }
+
+  if (category.startsWith('구영') && category.includes('노외')) {
+    const d = GANGNAM_NIGHT_DISCOUNT;
+    const inNight = mins >= d.start || mins < d.end;
+    if (!inNight) return none;
+    const per5 = (Number(lot.unitFee) / Number(lot.unitMinutes)) * 5;
+    if (!Number.isFinite(per5) || per5 <= 100) return none; // 4급지 제외
+    const full = calculateStayFee(lot, 60);
+    if (full === null) return none;
+    const hourFee = Math.round(full * (1 - d.rate));
+    return { kind: 'night-discount', label: `야간 50% 감면 · 1시간 ${formatWon(hourFee)}`, hourFee };
+  }
+  return none;
+}
+
+/**
+ * 지금 허용 중인 길가 구역이 0곳일 때, 다음에 열리는 시각과 그때 열리는 구역 수·가장 가까운 거리.
+ * zones: distance 필드가 있는 구역 목록. 반환: { start: 'HH:MM', count, nearest } 또는 null
+ */
+export function getNextRoadsideOpening(zones, timeHHMM) {
+  const mins = parseHHMM(timeHHMM);
+  if (mins === null) return null;
+  let best = null;
+  for (const z of zones || []) {
+    for (const w of z.allowWindows || []) {
+      const s = parseHHMM(w.start);
+      if (s === null) continue;
+      const wait = (s - mins + 24 * 60) % (24 * 60);
+      if (wait === 0) continue;
+      if (!best || wait < best.wait) best = { wait, start: w.start, zones: new Map([[z.id, z]]) };
+      else if (wait === best.wait) best.zones.set(z.id, z);
+    }
+  }
+  if (!best) return null;
+  const list = [...best.zones.values()];
+  const nearest = list.reduce((m, z) => (Number.isFinite(z.distance) && (m === null || z.distance < m) ? z.distance : m), null);
+  return { start: best.start, count: list.length, nearest };
+}

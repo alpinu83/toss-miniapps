@@ -687,3 +687,48 @@ textarea:focus {
   padding-bottom: env(safe-area-inset-bottom);
   z-index: 40;
 }
+
+/* 12/12 보완: 첫 화면 안내, 검색 조건 칩, 강좌 구분 라벨 */
+.first-note {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--amber-weak);
+  color: #8a5a00;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.cond-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.cond-chip {
+  border: 1px solid var(--blue-weak);
+  background: var(--blue-weak);
+  color: var(--blue-dark);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.cond-chip.clear-all {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--sub);
+}
+
+.badge.variant {
+  background: var(--amber-weak);
+  color: #8a5a00;
+}
+
+.badge.count {
+  background: var(--blue-weak);
+  color: var(--blue-dark);
+}

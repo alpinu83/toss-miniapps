@@ -19,6 +19,8 @@ import {
   evaluateCctvStatus,
   evaluateRoadsideZone,
   normalizePickupTimeInput,
+  getLotTimeFeeStatus,
+  getNextRoadsideOpening,
 } from '../src/parking-logic.js';
 import {
   KAKAO_SDK_TIMEOUT_MS,
@@ -1606,4 +1608,54 @@ test('QA 12/11 ⑤: parking initial map auto-fits nearest public lot and picker 
     if (prevDocument === undefined) delete globalThis.document;
     else globalThis.document = prevDocument;
   }
+});
+
+test('12/12: pickup-time fee status (on-street off-hours 0원, Gangnam-run off-street night 50%, weekend check)', () => {
+  const onStreet = dataset.publicLots.find((l) => l.category === '구영 노상');
+  const guOffStreet = dataset.publicLots.find((l) => l.category === '구영 노외' && l.unitFee >= 200);
+  const grade4 = dataset.publicLots.find((l) => l.category === '구영 노외' && l.unitFee === 100 && l.unitMinutes === 5);
+  const siOffStreet = dataset.publicLots.find((l) => l.category === '시영 노외');
+  const WED = 3;
+  const SAT = 6;
+  assert.equal(getLotTimeFeeStatus(onStreet, '21:50', WED).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(onStreet, '21:50', WED).hourFee, 0);
+  assert.equal(getLotTimeFeeStatus(onStreet, '08:59', WED).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(onStreet, '14:00', WED).kind, null);
+  assert.equal(getLotTimeFeeStatus(onStreet, '14:00', SAT).kind, 'weekend-check');
+  const night = getLotTimeFeeStatus(guOffStreet, '21:00', WED);
+  assert.equal(night.kind, 'night-discount');
+  assert.equal(night.hourFee, Math.round(calculateStayFee(guOffStreet, 60) / 2));
+  assert.equal(getLotTimeFeeStatus(guOffStreet, '07:59', WED).kind, 'night-discount');
+  assert.equal(getLotTimeFeeStatus(guOffStreet, '08:00', WED).kind, null);
+  assert.equal(getLotTimeFeeStatus(guOffStreet, '19:59', WED).kind, null);
+  assert.equal(getLotTimeFeeStatus(siOffStreet, '21:00', WED).kind, null);
+  assert.ok(grade4, '4급지(탄천) 데이터');
+  assert.equal(getLotTimeFeeStatus(grade4, '21:00', WED).kind, null, '4급지는 야간 감면 제외');
+  assert.equal(getLotTimeFeeStatus({ kind: 'kakao' }, '21:00', WED).kind, null);
+});
+
+test('12/12: next roadside opening when no zone is allowed now', () => {
+  const zones = dataset.roadsideZones.map((z, i) => ({ ...z, distance: 100 * (i + 1) }));
+  const next = getNextRoadsideOpening(zones, '19:00');
+  assert.ok(next);
+  assert.match(next.start, /^\d{2}:\d{2}$/);
+  assert.ok(next.count >= 1);
+  assert.ok(Number.isFinite(next.nearest));
+  for (const z of zones) {
+    if (z.allowWindows.some((w) => w.start === next.start)) assert.ok(evaluateRoadsideZone(z, next.start).allowedNow);
+  }
+  assert.equal(getNextRoadsideOpening(zones, 'bad'), null);
+});
+
+test('12/12 policy: interstitial once per run, own-app share link only, analytics events, 24h wording follows data', () => {
+  const platformSrc = fs.readFileSync(path.join(appRoot, 'src/platform.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(platformSrc, /MAX_INTERSTITIALS_PER_RUN = 1/);
+  const links = platformSrc.match(/intoss:\/\/[a-z-]+/g) || [];
+  assert.ok(links.length > 0);
+  for (const l of links) assert.equal(l, 'intoss://daechi-parking');
+  assert.match(mainSrc, /logEvent\('parking_navigate'/);
+  assert.match(mainSrc, /logEvent\('parking_detail_view'/);
+  assert.match(mainSrc, /24시간 상시 단속 CCTV가 없어요/);
+  assert.equal(dataset.cctvs.filter((c) => c.is24h).length, 0);
 });
