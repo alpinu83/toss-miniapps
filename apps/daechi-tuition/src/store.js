@@ -8,6 +8,8 @@ export function createInitialState() {
     savedAcademies: [],
     consultMemos: [],
     shortcutDismissed: false,
+    shortcutPrompted: false, // 첫 저장 직후 "홈 화면에 추가" 안내를 한 번 보여 줬는지
+    reviewRequested: false, // 리뷰 요청을 한 번 띄웠는지
   };
 }
 
@@ -69,6 +71,8 @@ export function normalizeState(raw) {
     savedAcademies,
     consultMemos,
     shortcutDismissed: Boolean(raw.shortcutDismissed),
+    shortcutPrompted: Boolean(raw.shortcutPrompted),
+    reviewRequested: Boolean(raw.reviewRequested),
   };
 }
 
