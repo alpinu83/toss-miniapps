@@ -8,6 +8,9 @@ import {
   showFullScreenAd,
   graniteEvent,
   isMinVersionSupported,
+  Analytics,
+  Share,
+  Review,
 } from '@apps-in-toss/web-framework';
 import { AD_IDS } from './ad-ids.js';
 
@@ -112,14 +115,15 @@ export function mountBanner(container) {
 }
 
 // ---------- 전면형 광고 (앱인토스 전용 · AD 사전 고지 준수) ----------
-const COOLDOWN_MS = 3 * 60 * 1000;
+// 전면 광고는 앱을 한 번 열 때(실행 1회) 최대 1번만 보여 준다(추천 미니앱 기준, 12/11).
+const MAX_INTERSTITIALS_PER_RUN = 1;
 let interLoaded = false;
 let interLoading = false;
-let lastShownAt = 0;
+let shownCount = 0;
 let readyListener = null;
 
 export function interstitialReady() {
-  return interLoaded && Date.now() - lastShownAt >= COOLDOWN_MS;
+  return interLoaded && shownCount < MAX_INTERSTITIALS_PER_RUN;
 }
 
 export function onInterstitialChange(fn) {
@@ -141,7 +145,7 @@ export function preloadInterstitial(done) {
     called = true;
     if (done) done();
   };
-  if (!interSupported() || interLoaded || interLoading) return finish();
+  if (!interSupported() || interLoaded || interLoading || shownCount >= MAX_INTERSTITIALS_PER_RUN) return finish();
   interLoading = true;
   const timer = setTimeout(finish, 8000);
   safe(() =>
@@ -153,8 +157,6 @@ export function preloadInterstitial(done) {
           interLoading = false;
           clearTimeout(timer);
           notifyReady();
-          const wait = COOLDOWN_MS - (Date.now() - lastShownAt);
-          if (wait > 0) setTimeout(notifyReady, wait + 50);
           finish();
         }
       },
@@ -185,7 +187,7 @@ export function showInterstitialThen(next, allowAd = true) {
       options: { adGroupId: ADS.interstitial },
       onEvent: (event) => {
         if (event.type === 'show') {
-          lastShownAt = Date.now();
+          shownCount += 1;
           go();
         }
         if (event.type === 'dismissed' || event.type === 'failedToShow') {
@@ -205,6 +207,74 @@ export function showInterstitialThen(next, allowAd = true) {
 
 export function startAds(bannerContainer) {
   preloadInterstitial(() => mountBanner(bannerContainer));
+}
+
+// ---------- 분석 이벤트 (콘솔 "핵심 지표"용) ----------
+// 개인정보·위치는 넣지 않는다. 미지원 버전·일반 브라우저에서는 조용히 무시.
+export function logEvent(name, params = {}) {
+  safe(() => {
+    const p = Analytics.log({ log_name: name, log_type: 'event', params });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  });
+}
+
+// ---------- 리뷰 요청 (핵심 행동 직후 한 번만, 호출 여부는 main에서 저장) ----------
+export function canRequestReview() {
+  return safe(() => Review.request.isSupported(), false);
+}
+
+export async function requestReviewOnce() {
+  if (!canRequestReview()) return false;
+  try {
+    await Review.request();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------- 공유 (이 앱의 화면을 여는 링크) ----------
+// 링크는 이 앱(daechi-parking) 자신만 가리킨다. 다른 미니앱 링크는 만들지 않는다.
+const SELF_SCHEME = 'intoss://daechi-parking';
+
+export async function shareScreen(query, message) {
+  const qs = new URLSearchParams(query || {}).toString();
+  const deepLink = qs ? `${SELF_SCHEME}?${qs}` : SELF_SCHEME;
+  let link = '';
+  try {
+    link = await Share.createLink({ path: deepLink });
+  } catch {
+    link = '';
+  }
+  const text = link ? `${message}\n${link}` : message;
+  try {
+    await Share.sendMessage({ message: text });
+    return true;
+  } catch {
+    // 토스 앱 밖(개발 미리보기): 기기 공유 또는 복사
+    try {
+      if (navigator.share) {
+        await navigator.share({ text });
+        return true;
+      }
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// 공유 링크로 들어왔을 때 열 화면 정보(예: ?detail=pub-1366600)
+export function readLaunchParams() {
+  return safe(() => {
+    const out = {};
+    const add = (s) => new URLSearchParams(s).forEach((v, k) => (out[k] = v));
+    add(window.location.search || '');
+    const h = window.location.hash || '';
+    if (h.includes('?')) add(h.slice(h.indexOf('?')));
+    return out;
+  }, {});
 }
 
 export function escapeHtml(s) {
