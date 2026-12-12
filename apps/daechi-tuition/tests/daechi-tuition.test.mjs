@@ -15,6 +15,10 @@ import {
   rankConsultFee,
   searchAcademies,
   getAcademyCourses,
+  filterByBands,
+  groupByAcademy,
+  sameNameCourseLabels,
+  weeklyHours,
 } from '../src/stats.js';
 import {
   createInitialState,
@@ -300,4 +304,78 @@ test('policy checks: real 2026 dataset, per-minute fees, disclaimer, and no cros
   assert.doesNotMatch(combined, /daechi-parking|onemin-habit|oneline-spend|tower-stack|block-fill|intoss:\/\//i);
   // 외부 광고 SDK 금지
   assert.doesNotMatch(combined, /googlesyndication|adsbygoogle|adfit|kakao.*ad/i);
+});
+
+test('search: weekly hours, fee/hour bands, academy grouping and sorting', () => {
+  const mk = (id, name, fee, minutes, course = '중등수학') => ({
+    id,
+    name,
+    address: `${name} 주소`,
+    type: 'academy',
+    subject: 'math',
+    grades: ['m1', 'm2', 'm3'],
+    course,
+    monthlyFee: fee,
+    monthlyMinutes: minutes,
+    perMinuteFee: Math.round(fee / minutes),
+    asOf: '2026.1.1',
+  });
+  const items = [
+    mk('a1', '나학원', 550000, 2268),
+    mk('a2', '나학원', 500000, 2016),
+    mk('b1', '가학원', 250000, 720),
+    mk('c1', '다학원', 420000, 1512),
+  ];
+  // 2268분 / 60 / 4.2주 = 9시간
+  assert.equal(Math.round(weeklyHours(items[0]) * 10) / 10, 9);
+  assert.deepEqual(filterByBands(items, { feeBand: 'lt30' }).map((x) => x.id), ['b1']);
+  assert.deepEqual(filterByBands(items, { feeBand: '30to50' }).map((x) => x.id), ['c1']);
+  assert.deepEqual(filterByBands(items, { feeBand: 'gte50' }).map((x) => x.id).sort(), ['a1', 'a2']);
+  assert.deepEqual(filterByBands(items, { hourBand: 'lt4' }).map((x) => x.id), ['b1']);
+  assert.deepEqual(filterByBands(items, { hourBand: '4to8' }).map((x) => x.id), ['c1']);
+  assert.deepEqual(filterByBands(items, { hourBand: 'gte8' }).map((x) => x.id).sort(), ['a1', 'a2']);
+
+  const asc = groupByAcademy(items, 'fee-asc');
+  assert.deepEqual(asc.map((g) => g.name), ['가학원', '다학원', '나학원']);
+  const na = asc.find((g) => g.name === '나학원');
+  assert.equal(na.courses.length, 2);
+  assert.equal(na.minFee, 500000);
+  assert.equal(na.maxFee, 550000);
+  assert.deepEqual(groupByAcademy(items, 'fee-desc').map((g) => g.name), ['나학원', '다학원', '가학원']);
+  assert.deepEqual(groupByAcademy(items, 'name').map((g) => g.name), ['가학원', '나학원', '다학원']);
+  const hourly = groupByAcademy(items, 'hourly-asc');
+  for (let i = 1; i < hourly.length; i += 1) assert.ok(hourly[i - 1].minHourly <= hourly[i].minHourly);
+
+  const labels = sameNameCourseLabels(na.courses);
+  assert.equal(labels.size, 2);
+  assert.equal(labels.get('a1'), '같은 이름 · 수업시간 다른 반');
+  assert.equal(sameNameCourseLabels([items[2]]).size, 0);
+});
+
+test('real data: same-name courses with different fees get labels, grouping keeps every course', () => {
+  const groups = groupByAcademy(dataset.items, 'fee-asc');
+  const total = groups.reduce((s, g) => s + g.courses.length, 0);
+  assert.equal(total, dataset.items.length);
+  const labelled = groups.reduce((s, g) => s + sameNameCourseLabels(g.courses).size, 0);
+  assert.ok(labelled > 0);
+});
+
+test('store keeps one-time shortcut and review flags', () => {
+  const s = normalizeState({ ...createInitialState(), shortcutPrompted: true, reviewRequested: true });
+  assert.equal(s.shortcutPrompted, true);
+  assert.equal(s.reviewRequested, true);
+  const fresh = normalizeState(null);
+  assert.equal(fresh.shortcutPrompted, false);
+  assert.equal(fresh.reviewRequested, false);
+});
+
+test('policy: interstitial at most once per run, own-app share link only, analytics events present', () => {
+  const platformSrc = fs.readFileSync(path.join(appRoot, 'src/platform.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(platformSrc, /MAX_INTERSTITIALS_PER_RUN = 1/);
+  const links = platformSrc.match(/intoss:\/\/[a-z-]+/g) || [];
+  assert.ok(links.length > 0);
+  for (const l of links) assert.equal(l, 'intoss://daechi-tuition');
+  assert.match(mainSrc, /logEvent\('academy_save'/);
+  assert.match(mainSrc, /'tuition_result_view'/);
 });
