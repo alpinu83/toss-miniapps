@@ -19,6 +19,7 @@ import {
   groupByAcademy,
   sameNameCourseLabels,
   weeklyHours,
+  tidyAddress,
 } from '../src/stats.js';
 import {
   createInitialState,
@@ -378,4 +379,14 @@ test('policy: interstitial at most once per run, own-app share link only, analyt
   for (const l of links) assert.equal(l, 'intoss://daechi-tuition');
   assert.match(mainSrc, /logEvent\('academy_save'/);
   assert.match(mainSrc, /'tuition_result_view'/);
+});
+
+test('12/13: tidyAddress removes empty comma slots in reported addresses', () => {
+  assert.equal(tidyAddress('서울특별시 강남구 삼성로 212, , 3층301-6호 (대치동,은마아파트상가)'), '서울특별시 강남구 삼성로 212, 3층301-6호 (대치동,은마아파트상가)');
+  assert.equal(tidyAddress('서울특별시 강남구 삼성로 155, , 511호, 512호 (대치동, 대치퍼스트빌딩)'), '서울특별시 강남구 삼성로 155, 511호, 512호 (대치동, 대치퍼스트빌딩)');
+  assert.equal(tidyAddress('도곡로 408, 디마크빌딩 705 706호 (대치동)'), '도곡로 408, 디마크빌딩 705 706호 (대치동)');
+  assert.equal(tidyAddress('도곡로 1,  , ( , 대치동)'), '도곡로 1, (대치동)');
+  assert.equal(tidyAddress(null), '');
+  const raw = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/data/tuition-data.json'), 'utf8'));
+  assert.ok(raw.items.every((x) => !/,\s*,/.test(tidyAddress(x.address))), '데이터 전체에 ", ," 없음');
 });
