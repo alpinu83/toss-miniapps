@@ -21,6 +21,7 @@ import {
   normalizePickupTimeInput,
   getLotTimeFeeStatus,
   getNextRoadsideOpening,
+  applyTimeFeeToShortFees,
 } from '../src/parking-logic.js';
 import {
   KAKAO_SDK_TIMEOUT_MS,
@@ -1658,4 +1659,25 @@ test('12/12 policy: interstitial once per run, own-app share link only, analytic
   assert.match(mainSrc, /logEvent\('parking_detail_view'/);
   assert.match(mainSrc, /24시간 상시 단속 CCTV가 없어요/);
   assert.equal(dataset.cctvs.filter((c) => c.is24h).length, 0);
+});
+
+test('12/13: short fee chips follow pickup-time fee status (night 50%, off-hours 0원, otherwise unchanged)', () => {
+  const guOffStreet = dataset.publicLots.find((l) => l.category === '구영 노외' && l.unitFee >= 200);
+  const onStreet = dataset.publicLots.find((l) => l.category === '구영 노상');
+  const WED = 3;
+  const base = estimateShortStayFees(guOffStreet);
+  const night = getLotTimeFeeStatus(guOffStreet, '21:00', WED);
+  const n = applyTimeFeeToShortFees(base, night);
+  assert.equal(n.adjusted, true);
+  const hour = n.fees.find((f) => f.minutes === 60);
+  assert.equal(hour.fee, night.hourFee, '1시간 칩 = 배지 할인가');
+  assert.equal(hour.baseFee, base.find((f) => f.minutes === 60).fee);
+  n.fees.forEach((f, i) => assert.equal(f.fee, Math.round(base[i].fee * 0.5)));
+  const off = applyTimeFeeToShortFees(estimateShortStayFees(onStreet), getLotTimeFeeStatus(onStreet, '21:50', WED));
+  assert.equal(off.adjusted, true);
+  assert.ok(off.fees.every((f) => f.fee === 0));
+  const day = applyTimeFeeToShortFees(base, getLotTimeFeeStatus(guOffStreet, '14:00', WED));
+  assert.equal(day.adjusted, false);
+  assert.deepEqual(day.fees.map((f) => f.fee), base.map((f) => f.fee));
+  assert.equal(applyTimeFeeToShortFees(undefined, night).fees.length, 0);
 });
