@@ -365,6 +365,21 @@ export function filterByBands(items, { feeBand = 'all', hourBand = 'all' } = {})
   });
 }
 
+/**
+ * 신고 자료 주소의 빈 칸 쉼표 정리(표시용).
+ * 예: "삼성로 212, , 3층301-6호 (대치동,은마아파트상가)" → "삼성로 212, 3층301-6호 (대치동,은마아파트상가)"
+ * 묶음 키(academyKey)는 원본 주소를 그대로 쓴다.
+ */
+export function tidyAddress(address) {
+  return String(address ?? '')
+    .replace(/,(\s*,)+/g, ',')
+    .replace(/\(\s*,\s*/g, '(')
+    .replace(/,\s*\)/g, ')')
+    .replace(/^\s*,\s*|\s*,\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function academyKey(item) {
   return `${item?.name || ''}|${item?.address || ''}`;
 }
