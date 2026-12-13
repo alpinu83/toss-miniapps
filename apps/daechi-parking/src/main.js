@@ -29,6 +29,7 @@ import {
   normalizePickupTimeInput,
   getLotTimeFeeStatus,
   getNextRoadsideOpening,
+  applyTimeFeeToShortFees,
 } from './parking-logic.js';
 import {
   hasKakaoSource,
@@ -121,6 +122,26 @@ function renderTimeFeeBadge(lot, pickupTime) {
   if (!st.kind || st.kind === 'weekend-check') return '';
   const cls = st.kind === 'free-offhours' ? 'badge free-highlight' : st.kind === 'night-discount' ? 'badge realtime' : 'badge';
   return `<span class="${cls}" data-time-fee="${st.kind}">${escapeHtml(st.label)}</span>`;
+}
+
+// 하원 시각 기준 요금 칩(야간 감면·운영시간 밖 0원 반영). 조정되면 칩 아래에 기본가를 작게 보여 두 값이 헷갈리지 않게 한다.
+function renderShortFeeChips(lot, status) {
+  const { adjusted, fees } = applyTimeFeeToShortFees(lot.shortFees, status);
+  const chips = fees
+    .map(
+      (f) =>
+        `<div class="fee-chip"><span class="t">${escapeHtml(f.label)}</span><span class="v">${formatWon(f.fee)}</span>${
+          adjusted && f.baseFee !== f.fee ? `<span class="b">기본가 ${formatWon(f.baseFee)}</span>` : ''
+        }</div>`,
+    )
+    .join('');
+  return { adjusted, chips };
+}
+
+function timeFeeCaption(status, pickupTime) {
+  if (status?.kind === 'night-discount') return `${pickupTime} 기준 야간 50% 감면 반영`;
+  if (status?.kind === 'free-offhours') return `${pickupTime} 기준 운영시간 밖 0원`;
+  return '';
 }
 
 function formatCoordPair(lat, lng) {
@@ -838,13 +859,9 @@ function openLotDetailSheet(lot) {
           : '';
   logEvent('parking_detail_view', { kind: isKakao ? 'private' : 'public' });
 
-  const feeCells = !isKakao
-    ? lot.shortFees
-        .map(
-          (f) => `<div class="fee-chip"><span class="t">${escapeHtml(f.label)}</span><span class="v">${formatWon(f.fee)}</span></div>`,
-        )
-        .join('')
-    : '';
+  const detailFees = !isKakao ? renderShortFeeChips(lot, timeFee) : { adjusted: false, chips: '' };
+  const feeCells = detailFees.chips;
+  const detailFeeCaption = detailFees.adjusted ? timeFeeCaption(timeFee, origin.pickupTime) : '';
 
   const availabilityBlock = isKakao
     ? `<div class="detail-cell"><span class="k">구분</span><span class="v">민영 주차장</span></div>
@@ -903,9 +920,10 @@ function openLotDetailSheet(lot) {
      ${
        !isKakao
          ? `
-       ${feeOneLine ? `<p class="lot-fee-line detail-fee-line"><span class="lot-fee-label">요금</span><strong>${escapeHtml(feeOneLine)}</strong></p>` : ''}
+       ${feeOneLine ? `<p class="lot-fee-line detail-fee-line"><span class="lot-fee-label">${detailFees.adjusted ? '기본가' : '요금'}</span><strong>${escapeHtml(feeOneLine)}</strong></p>` : ''}
        ${timeFeeNote ? `<p class="time-fee-note" data-time-fee="${timeFee.kind}">${renderTimeFeeBadge(lot, origin.pickupTime)} ${escapeHtml(timeFeeNote)}</p>` : ''}
        <h3 style="margin:12px 0 6px;font-size:14.5px">짧은 주차 예상 요금 (하원 대기 기준)</h3>
+       ${detailFeeCaption ? `<p class="short-fees-cap" data-fee-adjusted="${timeFee.kind}">${escapeHtml(detailFeeCaption)}</p>` : ''}
        <div class="short-fees">${feeCells}</div>
        <div class="disclaimer detail-note-box">
          <p class="detail-note-body"><strong>요금 기준:</strong> ${escapeHtml(lot.feeSummary)} · <strong>운영시간:</strong> ${escapeHtml(lot.operatingHours)}</p>
@@ -1064,8 +1082,10 @@ function renderParkingResultsInner(lots) {
       const feeOneLine = lot.feeOneLine || formatLotFeeOneLine(lot);
       const kakaoUrl = isKakao ? getKakaoPlaceUrl(lot) : '';
 
+      const timeSt = !isKakao ? getLotTimeFeeStatus(lot, pickupTime) : { kind: null };
+      const listFees = !isKakao ? renderShortFeeChips(lot, timeSt) : { adjusted: false, chips: '' };
       const feeLineHtml = !isKakao
-        ? `<p class="lot-fee-line" data-lot-fee-line="public"><span class="lot-fee-label">요금</span><strong>${escapeHtml(feeOneLine || '현장 요금표 확인')}</strong></p>`
+        ? `<p class="lot-fee-line" data-lot-fee-line="public"><span class="lot-fee-label">${listFees.adjusted ? '기본가' : '요금'}</span><strong>${escapeHtml(feeOneLine || '현장 요금표 확인')}</strong></p>`
         : `<div class="lot-fee-line is-kakao" data-lot-fee-line="kakao">
              <span class="lot-fee-kakao-text">이 앱에는 민영 요금 정보가 없어요</span>
              ${
@@ -1075,13 +1095,10 @@ function renderParkingResultsInner(lots) {
              }
            </div>`;
 
+      const listCaption = listFees.adjusted ? timeFeeCaption(timeSt, pickupTime) : '';
       const feesHtml = !isKakao
-        ? `<div class="short-fees">
-            ${lot.shortFees
-              .map(
-                (f) => `<div class="fee-chip"><span class="t">${escapeHtml(f.label)}</span><span class="v">${formatWon(f.fee)}</span></div>`,
-              )
-              .join('')}
+        ? `${listCaption ? `<p class="short-fees-cap" data-fee-adjusted="${timeSt.kind}">${escapeHtml(listCaption)}</p>` : ''}<div class="short-fees">
+            ${listFees.chips}
           </div>`
         : '';
 
