@@ -494,6 +494,31 @@ export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
 }
 
 /**
+ * 하원 시각 요금 상태(getLotTimeFeeStatus)를 짧은 주차 요금 칩에도 맞춰 준다(12/13, 피클 검수: 배지는 할인가인데 칩은 기본가라 헷갈림).
+ * - night-discount: 각 요금 × (1 - 감면율), 반올림(1시간 값은 배지 hourFee와 같음)
+ * - free-offhours: 0원
+ * - 그 밖: 그대로
+ * 반환: { adjusted: boolean, fees: [{ minutes, label, fee, baseFee }] }
+ */
+export function applyTimeFeeToShortFees(shortFees, status) {
+  const list = Array.isArray(shortFees) ? shortFees : [];
+  const kind = status?.kind;
+  if (kind !== 'night-discount' && kind !== 'free-offhours') {
+    return { adjusted: false, fees: list.map((f) => ({ ...f, baseFee: f.fee })) };
+  }
+  const rate = GANGNAM_NIGHT_DISCOUNT.rate;
+  return {
+    adjusted: true,
+    fees: list.map((f) => {
+      const base = f.fee;
+      if (base === null || base === undefined || !Number.isFinite(Number(base))) return { ...f, baseFee: base };
+      const fee = kind === 'free-offhours' ? 0 : Math.round(Number(base) * (1 - rate));
+      return { ...f, fee, baseFee: base };
+    }),
+  };
+}
+
+/**
  * 지금 허용 중인 길가 구역이 0곳일 때, 다음에 열리는 시각과 그때 열리는 구역 수·가장 가까운 거리.
  * zones: distance 필드가 있는 구역 목록. 반환: { start: 'HH:MM', count, nearest } 또는 null
  */

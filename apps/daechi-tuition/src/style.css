@@ -732,3 +732,9 @@ textarea:focus {
   background: var(--blue-weak);
   color: var(--blue-dark);
 }
+
+/* 12/13 보완: 좁은 화면에서 한글이 글자 중간에 끊기지 않게(단어 단위 줄바꿈, 긴 주소·영문은 넘치지 않게) */
+body {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}

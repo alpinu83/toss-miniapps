@@ -1403,3 +1403,24 @@ select:focus {
   font-weight: 500;
   white-space: nowrap;
 }
+
+/* 12/13 보완: 좁은 화면에서 한글이 글자 중간에 끊기지 않게(단어 단위 줄바꿈, 긴 주소·영문은 넘치지 않게) */
+body {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+/* 12/13 보완: 하원 시각 요금(야간 감면·운영시간 밖)이 반영된 칩은 아래에 기본가를 작게 */
+.fee-chip .b {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.short-fees-cap {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}

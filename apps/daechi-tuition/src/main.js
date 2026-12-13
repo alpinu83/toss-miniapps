@@ -39,6 +39,7 @@ import {
   filterByBands,
   groupByAcademy,
   sameNameCourseLabels,
+  tidyAddress,
   weeklyHours,
 } from './stats.js';
 import {
@@ -407,7 +408,7 @@ function openAcademyDetailSheet(item) {
        <span class="badge ${isAca ? 'aca' : 'gyo'}">${isAca ? `학원 (${escapeHtml(item.asOf)} 기준)` : `교습소 (${escapeHtml(item.asOf)})`}</span>
        <span class="badge">신고 강좌 ${all.length}개</span>
      </div>
-     <p class="academy-meta" style="margin-bottom:8px">${escapeHtml(item.address)}</p>
+     <p class="academy-meta" style="margin-bottom:8px">${escapeHtml(tidyAddress(item.address))}</p>
      <p class="disclaimer" style="margin-top:0;margin-bottom:12px">학원이 신고한 강좌별 교습비, 월 8시간 미만 단기 강좌는 시세에서 제외돼요.</p>
      ${sameNameNote}
      ${regularHtml}
@@ -599,6 +600,9 @@ function renderSearchTab() {
     { feeBand: searchFeeBand, hourBand: searchHourBand },
   );
   const groups = groupByAcademy(courses, searchSort);
+  // 검색어·필터가 걸리면 카드 강좌 수는 "조건에 맞는" 강좌 수(상세의 전체 신고 강좌 수와 구분)
+  const hasCond =
+    hasQuery || searchSubject !== 'all' || searchType !== 'all' || searchFeeBand !== 'all' || searchHourBand !== 'all';
   const conditionKey = [searchQuery.trim(), searchSubject, searchType, searchFeeBand, searchHourBand, searchSort].join('|');
   if (conditionKey !== '|all|all|all|all|fee-asc') {
     logResultView('search', conditionKey, { results: groups.length, sort: searchSort, fee: searchFeeBand, hours: searchHourBand });
@@ -632,11 +636,11 @@ function renderSearchTab() {
         </div>
         <div class="badges">
           <span class="badge ${isAca ? 'aca' : 'gyo'}">${isAca ? '학원' : '교습소'}</span>
-          <span class="badge count">강좌 ${g.courses.length}개</span>
+          <span class="badge count">${hasCond ? '조건에 맞는 강좌' : '강좌'} ${g.courses.length}개</span>
           <span class="badge">${escapeHtml(subjectsText)}</span>
           ${hasExcluded ? '<span class="badge short">단기 강좌 포함</span>' : ''}
         </div>
-        <p class="academy-meta">${hourlyText ? `${escapeHtml(hourlyText)} · ` : ''}${escapeHtml(g.address)}</p>
+        <p class="academy-meta">${hourlyText ? `${escapeHtml(hourlyText)} · ` : ''}${escapeHtml(tidyAddress(g.address))}</p>
         <div class="academy-actions">
           <button type="button" class="btn tonal sm" data-detail-academy="${escapeHtml(g.first.id)}">강좌 목록 보기</button>
           ${g.courses.length === 1 ? `<button type="button" class="btn ghost sm" data-save-academy="${escapeHtml(g.first.id)}">+ 내 학원 저장</button>` : ''}
