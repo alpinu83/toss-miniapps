@@ -2,10 +2,10 @@
   "meta": {
     "region": "서울 강남구 대치동 학원가",
     "direction": "합법 주차 찾기 + 단속 구역 피하기",
-    "checkedDate": "2026-12-08",
+    "checkedDate": "2026-12-14",
     "isSample": false,
     "sources": {
-      "publicParking": "서울시 공영주차장 안내(OA-13122, 기준 2026-12-08) · 서울시 강남구 공영주차장(OA-15012, 기준 2023-02-08)",
+      "publicParking": "서울시 공영주차장 안내(OA-13122, 기준 2026-12-08) · 서울시 강남구 공영주차장(OA-15012, 기준 2023-02-08) · 강남구도시관리공단 공영주차장 안내(park.gncity.or.kr, 확인일 2026-12-14)",
       "realtimeParking": "서울시 시영주차장 실시간 주차대수(OA-21709 / GetParkingInfo · 대치동 2곳 · 기준 2026-12-08)",
       "privateParking": "장소 검색: 카카오맵 오픈 API (PK6 · 반경 500m 실시간 호출, 정보 미저장)",
       "cctv": "서울시 강남구 불법주정차 위반 단속 CCTV 위치정보(OA-20494, 갱신 2026-10-01) · 강남구 공식 고정형 CCTV 기준(gangnam.go.kr)",
@@ -20,7 +20,7 @@
       "data15037648": "2022-07-11"
     },
     "counts": {
-      "publicLots": 14,
+      "publicLots": 16,
       "realtimePublicLots": 2,
       "cctvs": 57,
       "roadsideZones": 9
@@ -183,9 +183,9 @@
       "unitMinutes": 5,
       "unitFee": 100,
       "feeSummary": "5분당 100원 (1시간 1,200원)",
-      "sourceCode": "OA-13122",
-      "checkedDate": "2026-12-08",
-      "note": "실시간 미제공 · 총 면수 및 요금 기준"
+      "sourceCode": "OA-13122 · park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 공단 위치표상 대치동 78-25 / 삼성동 171 병기 동일 주차장 · 4급지(야간 감면 제외)"
     },
     {
       "id": "pub-1441342",
@@ -202,10 +202,13 @@
       "baseFee": 300,
       "unitMinutes": 5,
       "unitFee": 300,
-      "feeSummary": "5분당 300원 (1시간 3,600원)",
-      "sourceCode": "OA-13122 · OA-15012",
-      "checkedDate": "2026-12-08",
-      "note": "실시간 미제공 · OA-13122 요금 및 OA-15012 위치·구획수 병합"
+      "nightFee": 150,
+      "nightStart": "20:00",
+      "nightEnd": "08:00",
+      "feeSummary": "5분당 300원 (1시간 3,600원 · 20~08시 5분 150원)",
+      "sourceCode": "OA-13122 · OA-15012 · park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 강남구 공영노외 야간 감면 23개소(2급지, 2026-07-16 시행) 적용 확인"
     },
     {
       "id": "pub-173359",
@@ -216,16 +219,27 @@
       "lng": 127.064187,
       "totalSpaces": 154,
       "hasRealtime": false,
-      "operatingHours": "00:00~24:00",
+      "operatingHours": "00:00~24:00 (일요일 12:00~24:00 무료)",
       "freeMinutes": 0,
+      "freeWindows": [
+        {
+          "days": [0],
+          "start": "12:00",
+          "end": "24:00",
+          "label": "일요일 12~24시 무료"
+        }
+      ],
       "baseMinutes": 5,
       "baseFee": 300,
       "unitMinutes": 5,
       "unitFee": 300,
-      "feeSummary": "5분당 300원 (1시간 3,600원)",
-      "sourceCode": "OA-13122 · OA-15012",
-      "checkedDate": "2026-12-08",
-      "note": "실시간 미제공 · OA-13122 요금 및 OA-15012 위치·구획수 병합"
+      "nightFee": 150,
+      "nightStart": "20:00",
+      "nightEnd": "08:00",
+      "feeSummary": "5분당 300원 (1시간 3,600원 · 20~08시 5분 150원 · 일요일 12~24시 무료)",
+      "sourceCode": "OA-13122 · OA-15012 · park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 강남구 공영노외 야간 감면 23개소(2급지, 2026-07-16 시행) 적용 및 일요일 12~24시 무료 확인"
     },
     {
       "id": "pub-1495596",
@@ -262,10 +276,10 @@
       "baseFee": 300,
       "unitMinutes": 5,
       "unitFee": 300,
-      "feeSummary": "5분당 300원 (1시간 3,600원)",
-      "sourceCode": "OA-13122 · OA-15012",
-      "checkedDate": "2026-12-08",
-      "note": "실시간 미제공 · OA-13122 요금 및 OA-15012 위치·구획수 병합"
+      "feeSummary": "5분당 300원 (1시간 3,600원 · 2시간 넘으면 요금 달라질 수 있음(현장 확인))",
+      "sourceCode": "OA-13122 · OA-15012 · park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 2시간 넘으면 요금 달라질 수 있음(현장 확인) · OA-13122 요금 및 OA-15012 위치·구획수 병합"
     },
     {
       "id": "pub-1565220",
@@ -276,16 +290,18 @@
       "lng": 127.068052,
       "totalSpaces": 56,
       "hasRealtime": false,
-      "operatingHours": "09:00~19:00 (평일 기준 · 현장 표지판 확인)",
+      "operatingHours": "09:00~19:00 (평일 · 토·공휴일 무료)",
+      "weekendFree": true,
+      "weekendFreeLabel": "토·공휴일 무료",
       "freeMinutes": 0,
       "baseMinutes": 5,
       "baseFee": 200,
       "unitMinutes": 5,
       "unitFee": 200,
-      "feeSummary": "5분당 200원 (1시간 2,400원)",
-      "sourceCode": "OA-13122 · OA-15012",
-      "checkedDate": "2026-12-08",
-      "note": "실시간 미제공 · OA-13122 요금 및 OA-15012 위치·구획수 병합"
+      "feeSummary": "5분당 200원 (1시간 2,400원 · 토·공휴일 무료)",
+      "sourceCode": "OA-13122 · OA-15012 · park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 평일 09~19시 유료, 토·공휴일 무료(park.gncity.or.kr 확인)"
     },
     {
       "id": "pub-1495622",
@@ -342,10 +358,58 @@
       "baseFee": 400,
       "unitMinutes": 5,
       "unitFee": 400,
-      "feeSummary": "5분당 400원 (1시간 4,800원)",
-      "sourceCode": "OA-13122 · OA-15012",
-      "checkedDate": "2026-12-08",
-      "note": "실시간 미제공 · OA-13122 요금 및 OA-15012 위치·구획수 병합"
+      "nightFee": 200,
+      "nightStart": "20:00",
+      "nightEnd": "08:00",
+      "feeSummary": "5분당 400원 (1시간 4,800원 · 20~08시 5분 200원)",
+      "sourceCode": "OA-13122 · OA-15012 · park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 강남구 공영노외 야간 감면 23개소(1급지, 2026-07-16 시행) 적용 확인"
+    },
+    {
+      "id": "pub-gncity-hanti-dogokmarket",
+      "name": "한티역 도곡시장 공영주차장(구)",
+      "category": "구영 노상",
+      "address": "서울 강남구 역삼동 756 (선릉로69길 주변)",
+      "lat": 37.498251,
+      "lng": 127.050129,
+      "totalSpaces": 29,
+      "hasRealtime": false,
+      "operatingHours": "09:00~19:00 (평일 · 주말·공휴일 무료)",
+      "weekendFree": true,
+      "weekendFreeLabel": "주말·공휴일 무료",
+      "freeMinutes": 0,
+      "baseMinutes": 5,
+      "baseFee": 400,
+      "unitMinutes": 5,
+      "unitFee": 400,
+      "feeSummary": "5분당 400원 (1시간 4,800원 · 주말·공휴일 무료)",
+      "sourceCode": "park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 한티역 도곡시장 인근 구청 공영 노상주차장(1급지 · 주말·공휴일 무료)"
+    },
+    {
+      "id": "pub-gncity-dogok327",
+      "name": "도곡로 327 공영주차장(구)",
+      "category": "구영 노외",
+      "address": "서울 강남구 역삼동 765-22 (도곡로 327 · 한티역 7번 출구 앞)",
+      "lat": 37.496211,
+      "lng": 127.051774,
+      "totalSpaces": 19,
+      "hasRealtime": false,
+      "operatingHours": "00:00~24:00",
+      "freeMinutes": 0,
+      "baseMinutes": 5,
+      "baseFee": 400,
+      "unitMinutes": 5,
+      "unitFee": 400,
+      "nightFee": 200,
+      "nightStart": "20:00",
+      "nightEnd": "08:00",
+      "feeSummary": "5분당 400원 (1시간 4,800원 · 20~08시 5분 200원)",
+      "sourceCode": "park.gncity.or.kr",
+      "checkedDate": "2026-12-14",
+      "note": "실시간 미제공 · 한티역 7번 출구 앞 구청 공영 노외주차장(1급지 · 2026-07-16 시행 야간 20~08시 5분 200원)"
     },
     {
       "id": "pub-1910185",

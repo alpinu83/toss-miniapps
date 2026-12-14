@@ -160,7 +160,7 @@ export function isDuplicateWithPublic(kakaoPlace, publicLots) {
     // 2) 매우 근접(70m 이내)하고 카카오 이름에 '공영'이 포함되거나 지번 일치
     if (dist <= 70) {
       if (String(kakaoPlace?.name || '').includes('공영')) return true;
-      const lotNumMatch = String(pub.address || '').match(/대치동\s*\d+(?:-\d+)?/);
+      const lotNumMatch = String(pub.address || '').match(/(?:대치동|역삼동|도곡동|삼성동)\s*\d+(?:-\d+)?/);
       if (lotNumMatch && kAddr.includes(lotNumMatch[0].replace(/\s+/g, ''))) {
         return true;
       }
@@ -448,15 +448,21 @@ function parseHoursRange(text) {
   return { start: Number(m[1]) * 60 + Number(m[2]), end: Number(m[3]) * 60 + Number(m[4]) };
 }
 
+function parseWindowEndHHMM(timeStr) {
+  if (String(timeStr || '').trim() === '24:00') return 24 * 60;
+  return parseHHMM(timeStr);
+}
+
 // 강남구 구영 공영노외 야간 50% 감면(20:00~08:00, 2026-07-16 시행). 1~3급지(5분당 200~400원)만, 4급지(5분당 100원)·시영·민영·노상은 대상 아님.
 // 근거: 강남구 보도자료 https://www.gangnam.go.kr/board/B_000031/1075204/view.do?mid=ID01_0313 (2026-07-15),
-//       강남구도시관리공단 요금표 https://park.gncity.or.kr/user/html/parkingFee.html
+//       강남구도시관리공단 요금표 https://park.gncity.or.kr/user/html/parkingFee.html , 공지 boardId=9740 (대상 23개소)
 export const GANGNAM_NIGHT_DISCOUNT = Object.freeze({ start: 20 * 60, end: 8 * 60, rate: 0.5, since: '2026-07-16' });
 
 /**
  * 하원 시각(HH:MM) 기준 공영주차장 요금 상태.
- * - 노상 공영: 데이터의 평일 운영시간(예: 09:00~19:00) 밖이면 0원(평일만 판정, 주말·공휴일은 데이터가 없어 현장 표지판 확인)
- * - 구영 노외(1~3급지): 20:00~08:00이면 야간 50% 감면 요금
+ * - 무료 시간대(freeWindows, 예: 대치2동문화센터 일요일 12~24시 무료) 우선 적용 → 0원
+ * - 노상 공영: 주말·공휴일 무료(weekendFree=true)는 주말 0원, 그 밖은 평일 운영시간 밖 0원 / 주말 표지판 확인
+ * - 구영 노외: 명시 야간 요금(nightFee, nightStart, nightEnd) 우선 적용, 미지정 시 1~3급지 20:00~08:00 50% 감면
  * 반환: { kind: 'free-offhours' | 'night-discount' | 'weekend-check' | null, label, hourFee }
  */
 export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
@@ -467,16 +473,71 @@ export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
   const category = String(lot.category || '');
   const isWeekend = kstDay === 0 || kstDay === 6;
 
+  // 1) 요일·시간대 지정 무료(예: 대치2동문화센터 일요일 12:00~24:00 무료)는 야간 감면보다 우선
+  if (Array.isArray(lot.freeWindows)) {
+    for (const w of lot.freeWindows) {
+      if (Array.isArray(w.days) && !w.days.includes(kstDay)) continue;
+      const ws = parseHHMM(w.start);
+      const we = parseWindowEndHHMM(w.end);
+      if (ws === null || we === null) continue;
+      const inFree = ws <= we ? mins >= ws && mins < we : mins >= ws || mins < we;
+      if (inFree) {
+        const freeLabel = String(w.label || '무료 운영시간').trim();
+        return {
+          kind: 'free-offhours',
+          label: `${freeLabel} · 0원`,
+          hourFee: 0,
+          caption: `${freeLabel} 0원`,
+          detailNote: `강남구도시관리공단 안내 기준 ${freeLabel} 시간대예요. 현장 표지판을 함께 확인해 주세요.`,
+        };
+      }
+    }
+  }
+
   if (category.includes('노상')) {
     const range = parseHoursRange(lot.operatingHours);
     if (!range || range.start >= range.end) return none;
     if (isWeekend) {
+      if (lot.weekendFree === true) {
+        const freeLabel = String(lot.weekendFreeLabel || '토·공휴일 무료').trim();
+        return {
+          kind: 'free-offhours',
+          label: `${freeLabel} · 0원`,
+          hourFee: 0,
+          caption: `${freeLabel} 0원`,
+          detailNote: `강남구도시관리공단 안내 기준 ${freeLabel} 주차장이에요. 현장 표지판을 함께 확인해 주세요.`,
+        };
+      }
       return { kind: 'weekend-check', label: '주말 요금은 현장 표지판 확인', hourFee: null };
     }
     if (mins < range.start || mins >= range.end) {
       return { kind: 'free-offhours', label: `${timeHHMM} 운영시간 밖 · 0원`, hourFee: 0 };
     }
     return none;
+  }
+
+  // 2) 주차장 데이터에 명시된 야간 구간 요금(nightFee, nightStart, nightEnd) 우선 적용
+  const explicitNightFee = Number(lot.nightFee);
+  if (Number.isFinite(explicitNightFee) && explicitNightFee >= 0 && lot.nightStart && lot.nightEnd) {
+    const ns = parseHHMM(lot.nightStart);
+    const ne = parseWindowEndHHMM(lot.nightEnd);
+    if (ns !== null && ne !== null) {
+      const inNight = ns < ne ? mins >= ns && mins < ne : mins >= ns || mins < ne;
+      if (!inNight) return none;
+      const hourFee = calculateStayFee({ ...lot, baseFee: explicitNightFee, unitFee: explicitNightFee }, 60);
+      const baseFull = calculateStayFee(lot, 60);
+      if (hourFee === null) return none;
+      const feeRatio = baseFull && baseFull > 0 ? hourFee / baseFull : 1 - GANGNAM_NIGHT_DISCOUNT.rate;
+      const rangeText = `${String(lot.nightStart).slice(0, 2)}~${String(lot.nightEnd).slice(0, 2)}시`;
+      return {
+        kind: 'night-discount',
+        label: `야간(${rangeText}) 5분 ${formatWon(explicitNightFee)} · 1시간 ${formatWon(hourFee)}`,
+        hourFee,
+        nightFee: explicitNightFee,
+        feeRatio,
+        caption: `야간(${rangeText}) 5분 ${formatWon(explicitNightFee)} 반영`,
+      };
+    }
   }
 
   if (category.startsWith('구영') && category.includes('노외')) {
@@ -495,7 +556,7 @@ export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
 
 /**
  * 하원 시각 요금 상태(getLotTimeFeeStatus)를 짧은 주차 요금 칩에도 맞춰 준다(12/13, 피클 검수: 배지는 할인가인데 칩은 기본가라 헷갈림).
- * - night-discount: 각 요금 × (1 - 감면율), 반올림(1시간 값은 배지 hourFee와 같음)
+ * - night-discount: 각 요금 × feeRatio(기본 0.5), 반올림(1시간 값은 배지 hourFee와 같음)
  * - free-offhours: 0원
  * - 그 밖: 그대로
  * 반환: { adjusted: boolean, fees: [{ minutes, label, fee, baseFee }] }
@@ -506,13 +567,13 @@ export function applyTimeFeeToShortFees(shortFees, status) {
   if (kind !== 'night-discount' && kind !== 'free-offhours') {
     return { adjusted: false, fees: list.map((f) => ({ ...f, baseFee: f.fee })) };
   }
-  const rate = GANGNAM_NIGHT_DISCOUNT.rate;
+  const ratio = Number.isFinite(Number(status?.feeRatio)) ? Number(status.feeRatio) : 1 - GANGNAM_NIGHT_DISCOUNT.rate;
   return {
     adjusted: true,
     fees: list.map((f) => {
       const base = f.fee;
       if (base === null || base === undefined || !Number.isFinite(Number(base))) return { ...f, baseFee: base };
-      const fee = kind === 'free-offhours' ? 0 : Math.round(Number(base) * (1 - rate));
+      const fee = kind === 'free-offhours' ? 0 : Math.round(Number(base) * ratio);
       return { ...f, fee, baseFee: base };
     }),
   };
