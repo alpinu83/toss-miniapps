@@ -30,6 +30,8 @@ import {
   getLotTimeFeeStatus,
   getNextRoadsideOpening,
   applyTimeFeeToShortFees,
+  formatLotFeeDisplay,
+  formatLotDetailMeta,
 } from './parking-logic.js';
 import {
   hasKakaoSource,
@@ -48,7 +50,7 @@ import {
   toggleFavoritePublic,
   toggleFavoriteKakao,
 } from './store.js';
-import { mountInteractiveMap, isInsideDaechiSvgBounds } from './map-view.js';
+import { mountInteractiveMap, isInsideDaechiSvgBounds, formatParkingMapBadge } from './map-view.js';
 
 const view = document.getElementById('view');
 const META = dataset.meta;
@@ -116,12 +118,33 @@ function getKakaoDirectionsUrl(lot) {
   return `https://map.kakao.com/link/to/${encodeURIComponent(name)},${lot.lat},${lot.lng}`;
 }
 
-function renderTimeFeeBadge(lot, pickupTime) {
+function renderTimeFeeBadge(lot, pickupTime, { compact = false } = {}) {
   const st = getLotTimeFeeStatus(lot, pickupTime);
   // 주말 안내는 목록마다 반복하지 않고 상세에서만 한 줄로
   if (!st.kind || st.kind === 'weekend-check') return '';
   const cls = st.kind === 'free-offhours' ? 'badge free-highlight' : st.kind === 'night-discount' ? 'badge realtime' : 'badge';
-  return `<span class="${cls}" data-time-fee="${st.kind}">${escapeHtml(st.label)}</span>`;
+  const text = compact && st.cardBadgeLabel ? st.cardBadgeLabel : st.label;
+  return `<span class="${cls}" data-time-fee="${st.kind}">${escapeHtml(text)}</span>`;
+}
+
+function renderLotFeeLine(lot, timeSt, origin, { extraClass = '' } = {}) {
+  const display = formatLotFeeDisplay(lot, timeSt, {
+    isNowTime: origin.isNowTime,
+    pickupTime: origin.pickupTime,
+  });
+  const extra = extraClass ? ` ${extraClass}` : '';
+  if (display.mode === 'night' || display.mode === 'free') {
+    return {
+      display,
+      html: `<p class="lot-fee-line is-applied${extra}" data-lot-fee-line="public" data-fee-mode="${display.mode}"><strong class="lot-fee-applied">${escapeHtml(display.primary)}</strong>${
+        display.secondary ? `<span class="lot-fee-base">${escapeHtml(display.secondary)}</span>` : ''
+      }</p>`,
+    };
+  }
+  return {
+    display,
+    html: `<p class="lot-fee-line${extra}" data-lot-fee-line="public"><span class="lot-fee-label">${escapeHtml(display.label)}</span><strong>${escapeHtml(display.primary)}</strong></p>`,
+  };
 }
 
 // 하원 시각 기준 요금 칩(야간 감면·운영시간 밖 0원 반영). 조정되면 칩 아래에 기본가를 작게 보여 두 값이 헷갈리지 않게 한다.
@@ -863,7 +886,8 @@ function openLotDetailSheet(lot) {
 
   const detailFees = !isKakao ? renderShortFeeChips(lot, timeFee) : { adjusted: false, chips: '' };
   const feeCells = detailFees.chips;
-  const detailFeeCaption = detailFees.adjusted ? timeFeeCaption(timeFee, origin.pickupTime) : '';
+  const detailFeeLine = !isKakao ? renderLotFeeLine(lot, timeFee, origin, { extraClass: 'detail-fee-line' }) : null;
+  const detailFeeCaption = detailFees.adjusted && !timeFeeNote ? timeFeeCaption(timeFee, origin.pickupTime) : '';
 
   const availabilityBlock = isKakao
     ? `<div class="detail-cell"><span class="k">구분</span><span class="v">민영 주차장</span></div>
@@ -901,6 +925,7 @@ function openLotDetailSheet(lot) {
     lot.hasRealtime && lot.realtimeAvailable === null
       ? `서울시 공영주차장(OA-21709 수록 · 현재 앱에서는 총 ${lot.totalSpaces}면과 요금 기준만 안내해요).`
       : lot.note || '';
+  const detailMeta = !isKakao ? formatLotDetailMeta(lot, publicNoteText) : null;
 
   const wrap = openSheet(
     `<div class="sheet-title-row">
@@ -922,15 +947,15 @@ function openLotDetailSheet(lot) {
      ${
        !isKakao
          ? `
-       ${feeOneLine ? `<p class="lot-fee-line detail-fee-line"><span class="lot-fee-label">${detailFees.adjusted ? '기본가' : '요금'}</span><strong>${escapeHtml(feeOneLine)}</strong></p>` : ''}
-       ${timeFeeNote ? `<p class="time-fee-note" data-time-fee="${timeFee.kind}">${renderTimeFeeBadge(lot, origin.pickupTime)} ${escapeHtml(timeFeeNote)}</p>` : ''}
+       ${detailFeeLine ? detailFeeLine.html : ''}
+       ${timeFeeNote ? `<p class="time-fee-note" data-time-fee="${timeFee.kind}">${renderTimeFeeBadge(lot, origin.pickupTime, { compact: true })} ${escapeHtml(timeFeeNote)}</p>` : ''}
        <h3 style="margin:12px 0 6px;font-size:14.5px">짧은 주차 예상 요금 (하원 대기 기준)</h3>
        ${detailFeeCaption ? `<p class="short-fees-cap" data-fee-adjusted="${timeFee.kind}">${escapeHtml(detailFeeCaption)}</p>` : ''}
        <div class="short-fees">${feeCells}</div>
        <div class="disclaimer detail-note-box">
-         <p class="detail-note-body"><strong>요금 기준:</strong> ${escapeHtml(lot.feeSummary)} · <strong>운영시간:</strong> ${escapeHtml(lot.operatingHours)}</p>
+         <p class="detail-note-body"><strong>요금 기준:</strong> ${escapeHtml(detailMeta.feeSummary)} · <strong>운영시간:</strong> ${escapeHtml(detailMeta.operatingHours)}</p>
          <p class="detail-note-body"><strong>출처:</strong> ${escapeHtml(lot.sourceCode)} (확인일 ${escapeHtml(lot.checkedDate)})</p>
-         <p class="detail-note-body">${escapeHtml(publicNoteText)} 현장 요금표와 할인 조건에 따라 달라질 수 있어요.</p>
+         <p class="detail-note-body">${detailMeta.note ? `${escapeHtml(detailMeta.note)} · ` : ''}현장 요금표와 할인 조건에 따라 달라질 수 있어요.</p>
        </div>
      `
          : `
@@ -1019,7 +1044,11 @@ function renderOriginBanner() {
           ${state.myAcademy.configured ? `📍 ${escapeHtml(origin.label)}` : `📍 기준 위치: ${escapeHtml(origin.label)}`}
         </div>
         <div class="origin-sub" id="originTimeSummary">
-          🕐 <strong>${timeText}</strong> · 유효 단속 CCTV ${activeCctvCount}대 · 길가 허용 ${allowedRoadsideCount}곳
+          <span class="origin-sub-item">🕐 <strong>${timeText}</strong></span>
+          <span class="origin-sub-sep" aria-hidden="true">·</span>
+          <span class="origin-sub-item">유효 단속 CCTV ${activeCctvCount}대</span>
+          <span class="origin-sub-sep" aria-hidden="true">·</span>
+          <span class="origin-sub-item">길가 허용 ${allowedRoadsideCount}곳</span>
         </div>
       </div>
       <div class="origin-actions">
@@ -1060,19 +1089,20 @@ function getSavedOnlyKakaoFavorites() {
 }
 
 function renderParkingResultsInner(lots) {
-  const pickupTime = getOrigin().pickupTime;
+  const origin = getOrigin();
+  const pickupTime = origin.pickupTime;
   const rows = lots
     .map((lot) => {
       const isKakao = lot.kind === 'kakao';
       const methodInfo = lot.parkingMethodInfo || getParkingMethodInfo(lot);
       const freeBadge = lot.freeMinutesBadge ?? getFreeMinutesBadgeText(lot);
-      const feeOneLine = lot.feeOneLine || formatLotFeeOneLine(lot);
       const kakaoUrl = isKakao ? getKakaoPlaceUrl(lot) : '';
 
       const timeSt = !isKakao ? getLotTimeFeeStatus(lot, pickupTime) : { kind: null };
       const listFees = !isKakao ? renderShortFeeChips(lot, timeSt) : { adjusted: false, chips: '' };
+      const publicFeeLine = !isKakao ? renderLotFeeLine(lot, timeSt, origin) : null;
       const feeLineHtml = !isKakao
-        ? `<p class="lot-fee-line" data-lot-fee-line="public"><span class="lot-fee-label">${listFees.adjusted ? '기본가' : '요금'}</span><strong>${escapeHtml(feeOneLine || '현장 요금표 확인')}</strong></p>`
+        ? publicFeeLine.html
         : `<div class="lot-fee-line is-kakao" data-lot-fee-line="kakao">
              <span class="lot-fee-kakao-text">이 앱에는 민영 요금 정보가 없어요</span>
              ${
@@ -1082,9 +1112,12 @@ function renderParkingResultsInner(lots) {
              }
            </div>`;
 
-      const listCaption = listFees.adjusted ? timeFeeCaption(timeSt, pickupTime) : '';
+      const signNoteHtml =
+        !isKakao && publicFeeLine?.display.signNote
+          ? `<p class="lot-sign-note" data-time-fee-caution="free-offhours">${escapeHtml(publicFeeLine.display.signNote)}</p>`
+          : '';
       const feesHtml = !isKakao
-        ? `${listCaption ? `<p class="short-fees-cap" data-fee-adjusted="${timeSt.kind}">${escapeHtml(listCaption)}</p>` : ''}<div class="short-fees">
+        ? `${signNoteHtml}<div class="short-fees">
             ${listFees.chips}
           </div>`
         : '';
@@ -1100,7 +1133,7 @@ function renderParkingResultsInner(lots) {
         : `<span class="badge">${escapeHtml(lot.displayCategory || formatPublicLotCategory(lot.category))}</span>`;
       const methodBadge = renderParkingMethodBadge(methodInfo);
       const freeBadgeHtml = !isKakao && freeBadge ? `<span class="badge free-highlight">${escapeHtml(freeBadge)}</span>` : '';
-      const timeFeeBadgeHtml = !isKakao ? renderTimeFeeBadge(lot, pickupTime) : '';
+      const timeFeeBadgeHtml = !isKakao ? renderTimeFeeBadge(lot, pickupTime, { compact: true }) : '';
 
       return `<li class="lot-item" data-lot-kind="${isKakao ? 'kakao' : 'public'}">
         <div class="lot-top">
@@ -1175,18 +1208,27 @@ function renderParkingResultsInner(lots) {
   `;
 }
 
+function updateParkingMapSummaryBadge(visibleCount, totalCount) {
+  const mapBadgeEl = document.getElementById('parkingMapSummaryBadge');
+  if (mapBadgeEl) {
+    mapBadgeEl.textContent = formatParkingMapBadge(visibleCount, totalCount);
+  }
+}
+
 function updateParkingDynamicSections() {
   const lots = getMergedLots();
   const savedOnlyKakaoCount = getSavedOnlyKakaoFavorites().length;
   const publicShownLots = lots.filter((x) => x.kind === 'public');
   const kakaoShownLots = lots.filter((x) => x.kind === 'kakao');
   const kakaoShownCount = kakaoShownLots.length;
+  const totalMapLots = publicShownLots.length + kakaoShownCount;
 
   const badgeEl = document.getElementById('parkingCountBadge');
   if (badgeEl) badgeEl.textContent = `${lots.length + savedOnlyKakaoCount}곳`;
 
-  const mapBadgeEl = document.getElementById('parkingMapSummaryBadge');
-  if (mapBadgeEl) mapBadgeEl.textContent = `공영 ${publicShownLots.length} · 민영 ${kakaoShownCount}`;
+  if (!(tab === 'parking' && activeMapController)) {
+    updateParkingMapSummaryBadge(null, totalMapLots);
+  }
 
   const statusEl = document.getElementById('kakaoStatusBox');
   if (statusEl) statusEl.innerHTML = renderKakaoStatusBanner(kakaoShownCount);
@@ -1334,7 +1376,7 @@ function renderParkingTab() {
     <section class="card" id="parkingMapCard" aria-label="주변 주차장 지도">
       <div class="card-head">
         <h2>주변 주차장 지도</h2>
-        <span class="badge" id="parkingMapSummaryBadge">공영 ${publicShownCount} · 민영 ${kakaoShownCount}</span>
+        <span class="badge" id="parkingMapSummaryBadge">${escapeHtml(formatParkingMapBadge(null, publicShownCount + kakaoShownCount))}</span>
       </div>
       <div id="parkingMapHost" class="map-frame"></div>
     </section>
@@ -1378,6 +1420,9 @@ function mountParkingMap() {
     },
     onLongPressCoord: (coord) => {
       openAcademySheet({ lat: coord.lat, lng: coord.lng });
+    },
+    onVisibleCountChange: ({ visible, total }) => {
+      updateParkingMapSummaryBadge(visible, total);
     },
   });
 }
