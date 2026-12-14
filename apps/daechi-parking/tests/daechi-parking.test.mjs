@@ -351,7 +351,8 @@ test('CCTV and roadside allowance evaluate pickup times properly', () => {
 test('real public dataset is injected (isSample=false) with valid coords, dates, and statutory fine sources', () => {
   assert.equal(dataset.meta.isSample, false);
   assert.match(dataset.meta.checkedDate, /^\d{4}-\d{2}-\d{2}$/);
-  assert.equal(dataset.publicLots.length, 14);
+  assert.equal(dataset.publicLots.length, 16);
+  assert.equal(dataset.meta.counts.publicLots, 16);
   assert.equal(dataset.cctvs.length, 57);
   assert.equal(dataset.roadsideZones.length, 9);
 
@@ -1473,7 +1474,7 @@ test('QA 12/11 ①②③④⑥: hide unverified method badge, softer private fee
   assert.ok(dataset.publicLots.some((l) => l.category === '구영 노상'));
   assert.ok(dataset.publicLots.some((l) => l.category === '시영 노외'));
   const searchedByFullLabel = mergeParkingResults(dataset.publicLots, [], dataset.hubs[0], { query: '구청 공영' });
-  assert.equal(searchedByFullLabel.length, 12);
+  assert.equal(searchedByFullLabel.length, 14);
   assert.ok(searchedByFullLabel.every((l) => l.displayCategory.startsWith('구청 공영')));
 
   const mainText = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
@@ -1707,4 +1708,100 @@ test('12/14: home-screen shortcut guide UI and state are removed, and legacy sav
 
   assert.doesNotMatch(combined, /홈 화면/);
   assert.doesNotMatch(combined, /openShortcutGuide|dismissShortcut|shortcutDismissed/);
+});
+
+test('12/14: official gncity fee corrections (night fees, free schedules, Eunma disclaimer, Hanti 2 lots, Tancheon grade-4)', () => {
+  const WED = 3;
+  const SAT = 6;
+  const SUN = 0;
+
+  // ① 도곡로421: 야간(20~08시) 5분 200원 (1시간 2,400원)
+  const dogok421 = dataset.publicLots.find((l) => l.id === 'pub-173447');
+  assert.ok(dogok421);
+  assert.equal(dogok421.nightFee, 200);
+  assert.equal(dogok421.nightStart, '20:00');
+  assert.equal(dogok421.nightEnd, '08:00');
+  assert.match(dogok421.feeSummary, /20~08시 5분 200원/);
+  const d421Night = getLotTimeFeeStatus(dogok421, '21:00', WED);
+  assert.equal(d421Night.kind, 'night-discount');
+  assert.equal(d421Night.hourFee, 2400);
+  assert.equal(applyTimeFeeToShortFees(estimateShortStayFees(dogok421), d421Night).fees[0].fee, 400); // 10분 400원
+
+  // ② 대치2동문화센터: 23개소 확인 야간 5분 150원 + 일요일 12~24시 무료(일요일 야간에도 무료 우선)
+  const daechi2 = dataset.publicLots.find((l) => l.id === 'pub-173359');
+  assert.ok(daechi2);
+  assert.equal(daechi2.nightFee, 150);
+  assert.equal(daechi2.nightStart, '20:00');
+  assert.equal(daechi2.nightEnd, '08:00');
+  assert.match(daechi2.feeSummary, /20~08시 5분 150원/);
+  assert.match(daechi2.feeSummary, /일요일 12~24시 무료/);
+  assert.equal(getLotTimeFeeStatus(daechi2, '21:00', WED).hourFee, 1800);
+  assert.equal(getLotTimeFeeStatus(daechi2, '14:00', SUN).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(daechi2, '14:00', SUN).hourFee, 0);
+  assert.equal(getLotTimeFeeStatus(daechi2, '21:00', SUN).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(daechi2, '21:00', SUN).hourFee, 0);
+  assert.equal(getLotTimeFeeStatus(daechi2, '11:30', SUN).kind, null);
+
+  // 도곡초교: 23개소 확인 야간 5분 150원
+  const dogokElem = dataset.publicLots.find((l) => l.id === 'pub-1441342');
+  assert.ok(dogokElem);
+  assert.equal(dogokElem.nightFee, 150);
+  assert.match(dogokElem.feeSummary, /20~08시 5분 150원/);
+  assert.equal(getLotTimeFeeStatus(dogokElem, '21:00', WED).hourFee, 1800);
+
+  // ③ 은마아파트: 2시간 초과 요금 미반영 + 현장 확인 문구만
+  const eunma = dataset.publicLots.find((l) => l.id === 'pub-1568804');
+  assert.ok(eunma);
+  assert.equal(eunma.baseFee, 300);
+  assert.equal(eunma.unitFee, 300);
+  assert.match(eunma.feeSummary, /2시간 넘으면 요금 달라질 수 있음\(현장 확인\)/);
+  assert.doesNotMatch(eunma.feeSummary, /(?<![0-9,])600원/);
+
+  // ④ 대치유수지체육공원: 토·공휴일 무료 표시 및 주말 0원
+  const yusuji = dataset.publicLots.find((l) => l.id === 'pub-1565220');
+  assert.ok(yusuji);
+  assert.equal(yusuji.weekendFree, true);
+  assert.match(yusuji.feeSummary, /토·공휴일 무료/);
+  assert.equal(getLotTimeFeeStatus(yusuji, '14:00', SAT).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(yusuji, '14:00', SAT).hourFee, 0);
+  assert.equal(getLotTimeFeeStatus(yusuji, '14:00', SUN).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(yusuji, '14:00', WED).kind, null);
+
+  // ⑤ 한티역 공영 2곳 (도곡로 327 노외, 한티역 도곡시장 노상)
+  const dogok327 = dataset.publicLots.find((l) => l.id === 'pub-gncity-dogok327');
+  const hantiMarket = dataset.publicLots.find((l) => l.id === 'pub-gncity-hanti-dogokmarket');
+  assert.ok(dogok327, '도곡로 327 공영주차장 must exist');
+  assert.equal(dogok327.category, '구영 노외');
+  assert.match(dogok327.address, /역삼동 765-22/);
+  assert.equal(dogok327.baseFee, 400);
+  assert.equal(dogok327.nightFee, 200);
+  assert.equal(dogok327.sourceCode, 'park.gncity.or.kr');
+  assert.equal(dogok327.checkedDate, '2026-12-14');
+  assert.equal(getLotTimeFeeStatus(dogok327, '21:00', WED).hourFee, 2400);
+
+  assert.ok(hantiMarket, '한티역 도곡시장 공영주차장 must exist');
+  assert.equal(hantiMarket.category, '구영 노상');
+  assert.match(hantiMarket.address, /역삼동 756/);
+  assert.equal(hantiMarket.baseFee, 400);
+  assert.equal(hantiMarket.weekendFree, true);
+  assert.match(hantiMarket.feeSummary, /주말·공휴일 무료/);
+  assert.equal(hantiMarket.sourceCode, 'park.gncity.or.kr');
+  assert.equal(hantiMarket.checkedDate, '2026-12-14');
+  assert.equal(getLotTimeFeeStatus(hantiMarket, '14:00', SAT).kind, 'free-offhours');
+  assert.equal(getLotTimeFeeStatus(hantiMarket, '14:00', SAT).hourFee, 0);
+
+  // 역삼동 추가 공영주차장도 카카오 PK6 중복 제거 대상에 포함
+  assert.equal(
+    isDuplicateWithPublic(
+      { name: '도곡로 327 노외주차장', address: '서울 강남구 역삼동 765-22', lat: 37.4962, lng: 127.0518 },
+      dataset.publicLots,
+    ),
+    true,
+  );
+
+  // ⑥ 탄천: 4급지 야간 감면 제외 유지
+  const tancheon = dataset.publicLots.find((l) => l.id === 'pub-173437');
+  assert.ok(tancheon);
+  assert.equal(tancheon.nightFee, undefined);
+  assert.equal(getLotTimeFeeStatus(tancheon, '21:00', WED).kind, null);
 });
