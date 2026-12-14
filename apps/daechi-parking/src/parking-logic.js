@@ -529,13 +529,17 @@ export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
       if (hourFee === null) return none;
       const feeRatio = baseFull && baseFull > 0 ? hourFee / baseFull : 1 - GANGNAM_NIGHT_DISCOUNT.rate;
       const rangeText = `${String(lot.nightStart).slice(0, 2)}~${String(lot.nightEnd).slice(0, 2)}시`;
+      const unitMinutes = Math.round(Number(lot.baseMinutes) || Number(lot.unitMinutes) || 5);
       return {
         kind: 'night-discount',
-        label: `야간(${rangeText}) 5분 ${formatWon(explicitNightFee)} · 1시간 ${formatWon(hourFee)}`,
+        label: `야간(${rangeText}) ${unitMinutes}분 ${formatWon(explicitNightFee)} · 1시간 ${formatWon(hourFee)}`,
+        cardBadgeLabel: `야간 ${rangeText}`,
         hourFee,
         nightFee: explicitNightFee,
+        appliedUnitFee: explicitNightFee,
+        unitMinutes,
         feeRatio,
-        caption: `야간(${rangeText}) 5분 ${formatWon(explicitNightFee)} 반영`,
+        caption: `야간(${rangeText}) ${unitMinutes}분 ${formatWon(explicitNightFee)} 반영`,
       };
     }
   }
@@ -549,7 +553,17 @@ export function getLotTimeFeeStatus(lot, timeHHMM, kstDay = getKstDay()) {
     const full = calculateStayFee(lot, 60);
     if (full === null) return none;
     const hourFee = Math.round(full * (1 - d.rate));
-    return { kind: 'night-discount', label: `야간 50% 감면 · 1시간 ${formatWon(hourFee)}`, hourFee };
+    const unitMinutes = Math.round(Number(lot.baseMinutes) || Number(lot.unitMinutes) || 5);
+    const baseUnitFee = Number(lot.baseFee ?? lot.unitFee);
+    const appliedUnitFee = Number.isFinite(baseUnitFee) ? Math.round(baseUnitFee * (1 - d.rate)) : null;
+    return {
+      kind: 'night-discount',
+      label: `야간 50% 감면 · 1시간 ${formatWon(hourFee)}`,
+      cardBadgeLabel: '야간 20~08시 50%',
+      hourFee,
+      appliedUnitFee,
+      unitMinutes,
+    };
   }
   return none;
 }
@@ -601,4 +615,191 @@ export function getNextRoadsideOpening(zones, timeHHMM) {
   const list = [...best.zones.values()];
   const nearest = list.reduce((m, z) => (Number.isFinite(z.distance) && (m === null || z.distance < m) ? z.distance : m), null);
   return { start: best.start, count: list.length, nearest };
+}
+
+/**
+ * 카드·상세 시트용 공영주차장 적용 단가/기본가 표시 정보.
+ * - 야간 감면: 지금 적용 단가(예: "지금 야간 5분 200원")를 주 표기로, "기본가 5분 400원"은 보조 표기로 분리
+ * - 운영시간 밖·무료 시간대: "지금 0원"을 주 표기로, "기본가 5분 300원"은 보조 표기 + "현장 표지판 확인" 단서 제공
+ * - 평시: 기존 한 줄 요금 표기 유지
+ */
+export function formatLotFeeDisplay(lot, status, { isNowTime = true, pickupTime = '' } = {}) {
+  const baseMin = Number(lot?.baseMinutes);
+  const baseFee = Number(lot?.baseFee);
+  const hasBaseUnit = Number.isFinite(baseMin) && baseMin > 0 && Number.isFinite(baseFee) && baseFee >= 0;
+  const unitMin = Number.isFinite(Number(status?.unitMinutes)) && Number(status.unitMinutes) > 0
+    ? Math.round(Number(status.unitMinutes))
+    : hasBaseUnit
+      ? Math.round(baseMin)
+      : 5;
+  const timePrefix = isNowTime ? '지금' : String(pickupTime || '').trim() || '지금';
+
+  if (status?.kind === 'night-discount') {
+    const appliedUnitFee = Number.isFinite(Number(status.appliedUnitFee))
+      ? Number(status.appliedUnitFee)
+      : Number.isFinite(Number(status.nightFee))
+        ? Number(status.nightFee)
+        : null;
+    const primary =
+      appliedUnitFee !== null
+        ? `${timePrefix} 야간 ${unitMin}분 ${formatWon(appliedUnitFee)}`
+        : `${timePrefix} 야간 1시간 ${formatWon(status.hourFee)}`;
+    const secondary = hasBaseUnit ? `기본가 ${Math.round(baseMin)}분 ${formatWon(baseFee)}` : '';
+    return { mode: 'night', label: '', primary, secondary, signNote: '' };
+  }
+
+  if (status?.kind === 'free-offhours') {
+    const primary = `${timePrefix} 0원`;
+    const secondary = hasBaseUnit ? `기본가 ${Math.round(baseMin)}분 ${formatWon(baseFee)}` : '';
+    return {
+      mode: 'free',
+      label: '',
+      primary,
+      secondary,
+      signNote: '현장 표지판 확인 · 무료 여부 현장 기준',
+    };
+  }
+
+  const feeOneLine = lot?.feeOneLine || formatLotFeeOneLine(lot);
+  return {
+    mode: 'default',
+    label: '요금',
+    primary: feeOneLine || '현장 요금표 확인',
+    secondary: '',
+    signNote: '',
+  };
+}
+
+function splitTopLevelMiddleDot(text) {
+  const s = String(text || '');
+  const parts = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (depth === 0 && ch === '·' && i > 0 && i < s.length - 1 && /\s/.test(s[i - 1]) && /\s/.test(s[i + 1])) {
+      const trimmed = cur.trim();
+      if (trimmed) parts.push(trimmed);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  const last = cur.trim();
+  if (last) parts.push(last);
+  return parts;
+}
+
+function splitOuterParen(text) {
+  const s = String(text || '').trim();
+  const openIdx = s.indexOf('(');
+  if (openIdx === -1 || !s.endsWith(')')) return { head: s, inner: '' };
+  let depth = 0;
+  for (let i = openIdx; i < s.length; i += 1) {
+    if (s[i] === '(') depth += 1;
+    else if (s[i] === ')') depth -= 1;
+    if (depth === 0 && i < s.length - 1) return { head: s, inner: '' };
+  }
+  return {
+    head: s.slice(0, openIdx).trim(),
+    inner: s.slice(openIdx + 1, -1).trim(),
+  };
+}
+
+function normalizeClauseForDedup(text) {
+  return String(text || '')
+    .replace(/:00\b/g, '')
+    .replace(/(\d)\s*~\s*(\d+)/g, '$1~$2')
+    .replace(/(\d+)\s*시/g, '$1')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+function stripMatchedPhraseFromText(text, shownNormalizedSet) {
+  let out = String(text || '');
+  // 1) "… 및 <중복 문구> 확인" 또는 "… 및 <중복 문구>" 정리
+  out = out.replace(/\s*및\s+([^(),]+?)(\s+확인)?(?=\s*$|[),])/g, (match, phrase, confirmSuffix) => {
+    const norm = normalizeClauseForDedup(phrase);
+    if (norm.length >= 5 && shownNormalizedSet.has(norm)) {
+      return confirmSuffix || '';
+    }
+    return match;
+  });
+  // 2) "…, <중복 문구>" 정리 (예: "평일 09~19시 유료, 토·공휴일 무료(park.gncity.or.kr 확인)")
+  out = out.replace(/,\s*([^(),]+?)(?=\s*\(|\s*$)/g, (match, phrase) => {
+    const norm = normalizeClauseForDedup(phrase);
+    if (norm.length >= 5 && shownNormalizedSet.has(norm)) {
+      return '';
+    }
+    return match;
+  });
+  return out.replace(/\s{2,}/g, ' ').replace(/\s+\(/g, ' (').trim();
+}
+
+/**
+ * 상세 시트 하단 안내(요금 기준 · 운영시간 · 참고 메모)에서 같은 조건 문구가 중복 노출되지 않도록 정리한다.
+ * 원본 parking-data.json 값은 변경하지 않고 표시 문자열만 중복 제거한다.
+ */
+export function formatLotDetailMeta(lot, rawNote = '') {
+  const rawFee = String(lot?.feeSummary || '').trim();
+  const rawHours = String(lot?.operatingHours || '').trim();
+  const noteInput = String(rawNote || '').trim();
+
+  const opOuter = splitOuterParen(rawHours);
+  const opInnerParts = opOuter.inner ? splitTopLevelMiddleDot(opOuter.inner) : [];
+  const opNormSet = new Set(opInnerParts.map(normalizeClauseForDedup).filter((n) => n.length >= 5));
+
+  const feeOuter = splitOuterParen(rawFee);
+  let feeSummary = rawFee;
+  let keptFeeParts = [];
+  if (feeOuter.inner) {
+    const feeParts = splitTopLevelMiddleDot(feeOuter.inner);
+    keptFeeParts = feeParts.filter((part) => {
+      const norm = normalizeClauseForDedup(part);
+      return !(norm.length >= 5 && opNormSet.has(norm));
+    });
+    feeSummary = keptFeeParts.length ? `${feeOuter.head} (${keptFeeParts.join(' · ')})` : feeOuter.head;
+  }
+
+  const shownNormSet = new Set(
+    [...opInnerParts, ...keptFeeParts]
+      .map(normalizeClauseForDedup)
+      .filter((n) => n.length >= 5),
+  );
+  const shownList = [...shownNormSet];
+
+  let note = '';
+  if (noteInput) {
+    const noteParts = splitTopLevelMiddleDot(noteInput);
+    const cleanedParts = [];
+    for (const part of noteParts) {
+      const partNorm = normalizeClauseForDedup(part);
+      if (partNorm.length >= 5 && shownNormSet.has(partNorm)) continue;
+
+      let cleaned = part;
+      const pOuter = splitOuterParen(cleaned);
+      if (pOuter.inner) {
+        const innerParts = splitTopLevelMiddleDot(pOuter.inner);
+        const keptInner = innerParts.filter((ip) => {
+          const ipNorm = normalizeClauseForDedup(ip);
+          if (ipNorm.length >= 5 && shownNormSet.has(ipNorm)) return false;
+          if (shownList.some((sn) => sn.length >= 7 && ipNorm.includes(sn))) return false;
+          return true;
+        });
+        cleaned = keptInner.length ? `${pOuter.head}(${keptInner.join(' · ')})` : pOuter.head;
+      }
+
+      cleaned = stripMatchedPhraseFromText(cleaned, shownNormSet);
+      if (cleaned) cleanedParts.push(cleaned);
+    }
+    note = cleanedParts.join(' · ');
+  }
+
+  return {
+    feeSummary,
+    operatingHours: rawHours,
+    note,
+  };
 }

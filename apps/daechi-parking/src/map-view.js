@@ -125,6 +125,35 @@ export function isPointInSvgViewport(vp, lat, lng, marginRatio = 0.04) {
   return Math.abs(p.x - cur.cx) <= halfW && Math.abs(p.y - cur.cy) <= halfH;
 }
 
+export function countVisiblePointsInSvgViewport(vp, points = [], { containerWidth, containerHeight } = {}) {
+  const cur = clampSvgViewport(vp);
+  const svgAspect = SVG_W / SVG_H;
+  const hasBox = Number.isFinite(containerWidth) && containerWidth > 0 && Number.isFinite(containerHeight) && containerHeight > 0;
+  const boxAspect = hasBox ? containerWidth / containerHeight : svgAspect;
+  const visibleScaleX = boxAspect < svgAspect ? boxAspect / svgAspect : 1;
+  const visibleScaleY = boxAspect > svgAspect ? svgAspect / boxAspect : 1;
+  const halfW = (SVG_W / (2 * cur.zoom)) * visibleScaleX;
+  const halfH = (SVG_H / (2 * cur.zoom)) * visibleScaleY;
+  let visible = 0;
+  for (const pt of points || []) {
+    if (!Number.isFinite(pt?.lat) || !Number.isFinite(pt?.lng)) continue;
+    const p = projectCoord(pt.lat, pt.lng);
+    if (Math.abs(p.x - cur.cx) <= halfW && Math.abs(p.y - cur.cy) <= halfH) {
+      visible += 1;
+    }
+  }
+  return visible;
+}
+
+export function formatParkingMapBadge(visibleCount, totalCount) {
+  const total = Math.max(0, Math.round(Number(totalCount) || 0));
+  if (visibleCount !== null && visibleCount !== undefined && Number.isFinite(Number(visibleCount)) && Number(visibleCount) >= 0) {
+    const visible = Math.min(total, Math.max(0, Math.round(Number(visibleCount))));
+    return `지도에 ${visible}곳 표시 / 전체 ${total}곳`;
+  }
+  return `전체 ${total}곳`;
+}
+
 /**
  * 기준 위치(origin)와 가장 가까운 대상 마커(targets 중 최단거리 1곳 이상)가
  * 첫 화면에 함께 들어오도록 카카오맵 레벨과 SVG 예비 지도 줌을 계산한다.
@@ -462,6 +491,7 @@ export function mountInteractiveMap(
     onSelectPin,
     onCenterChange,
     onLongPressCoord,
+    onVisibleCountChange,
   } = {},
 ) {
   if (!container) return null;
@@ -674,6 +704,15 @@ export function mountInteractiveMap(
     }
   }
 
+  function emitVisibleParkingCount(visible) {
+    if (destroyed || typeof onVisibleCountChange !== 'function') return;
+    const total = currentPublicLots.length + currentPrivateLots.filter((l) => Number.isFinite(l?.lat) && Number.isFinite(l?.lng)).length;
+    onVisibleCountChange({
+      visible: Number.isFinite(visible) && visible >= 0 ? Math.min(total, visible) : null,
+      total,
+    });
+  }
+
   function renderSvg() {
     if (destroyed || !svgHost) return;
     if (emptyHintEl) emptyHintEl.hidden = true;
@@ -691,6 +730,19 @@ export function mountInteractiveMap(
       filterByActiveTime: currentFilterByActiveTime,
     });
     updateZoomBadge();
+    if (mode === 'parking') {
+      const box = getMeasuredBoxSize();
+      const allLots = [
+        ...currentPublicLots,
+        ...currentPrivateLots.filter((l) => Number.isFinite(l?.lat) && Number.isFinite(l?.lng)),
+      ];
+      emitVisibleParkingCount(
+        countVisiblePointsInSvgViewport(svgViewport, allLots, {
+          containerWidth: box.width,
+          containerHeight: box.height,
+        }),
+      );
+    }
   }
 
   function clearKakaoOverlays() {
@@ -728,6 +780,7 @@ export function mountInteractiveMap(
     }
 
     let inBoundsCount = -1;
+    let parkingInBoundsCount = -1;
     if (typeof kakaoMap.getBounds === 'function') {
       try {
         const bounds = kakaoMap.getBounds();
@@ -740,6 +793,14 @@ export function mountInteractiveMap(
           const maxLng = ne.getLng();
           inBoundsCount = kakaoOverlayMeta.filter(
             (m) => m.lat >= minLat && m.lat <= maxLat && m.lng >= minLng && m.lng <= maxLng,
+          ).length;
+          parkingInBoundsCount = kakaoOverlayMeta.filter(
+            (m) =>
+              (m.kind === 'parking' || m.kind === 'privateParking') &&
+              m.lat >= minLat &&
+              m.lat <= maxLat &&
+              m.lng >= minLng &&
+              m.lng <= maxLng,
           ).length;
         }
       } catch {}
@@ -761,6 +822,10 @@ export function mountInteractiveMap(
       const lv = typeof kakaoMap.getLevel === 'function' ? kakaoMap.getLevel() : 4;
       const shouldShow = kakaoOverlayMeta.length > 0 && inBoundsCount === 0 && lv < 6;
       emptyHintEl.hidden = !shouldShow;
+    }
+
+    if (mode === 'parking') {
+      emitVisibleParkingCount(parkingInBoundsCount);
     }
   }
 

@@ -22,6 +22,8 @@ import {
   getLotTimeFeeStatus,
   getNextRoadsideOpening,
   applyTimeFeeToShortFees,
+  formatLotFeeDisplay,
+  formatLotDetailMeta,
 } from '../src/parking-logic.js';
 import {
   KAKAO_SDK_TIMEOUT_MS,
@@ -58,6 +60,8 @@ import {
   getSvgViewBox,
   getSvgCenterCoord,
   isPointInSvgViewport,
+  countVisiblePointsInSvgViewport,
+  formatParkingMapBadge,
   computeInitialMapView,
   describeMapStatus,
   renderDaechiSvgMarkup,
@@ -1804,4 +1808,122 @@ test('12/14: official gncity fee corrections (night fees, free schedules, Eunma 
   assert.ok(tancheon);
   assert.equal(tancheon.nightFee, undefined);
   assert.equal(getLotTimeFeeStatus(tancheon, '21:00', WED).kind, null);
+});
+
+test('12/15 copy polish ①②③④⑤: night applied fee first, deduped card/detail copy, header nowrap items, map visible/total badge, off-hours sign cue', async () => {
+  const WED = 3;
+  const dogok421 = dataset.publicLots.find((l) => l.id === 'pub-173447');
+  const daechi2 = dataset.publicLots.find((l) => l.id === 'pub-173359');
+  const eunma = dataset.publicLots.find((l) => l.id === 'pub-1568804');
+  const yusuji = dataset.publicLots.find((l) => l.id === 'pub-1565220');
+  const hantiMarket = dataset.publicLots.find((l) => l.id === 'pub-gncity-hanti-dogokmarket');
+  const dogok327 = dataset.publicLots.find((l) => l.id === 'pub-gncity-dogok327');
+
+  // ① 야간 시간대: 지금 적용 단가를 주 표기로, 기본가는 보조 표기로 분리
+  const d421Night = getLotTimeFeeStatus(dogok421, '06:35', WED);
+  assert.equal(d421Night.cardBadgeLabel, '야간 20~08시');
+  const nightDisplayNow = formatLotFeeDisplay(dogok421, d421Night, { isNowTime: true, pickupTime: '06:35' });
+  assert.equal(nightDisplayNow.mode, 'night');
+  assert.equal(nightDisplayNow.primary, '지금 야간 5분 200원');
+  assert.equal(nightDisplayNow.secondary, '기본가 5분 400원');
+  const nightDisplayCustom = formatLotFeeDisplay(dogok421, d421Night, { isNowTime: false, pickupTime: '21:00' });
+  assert.equal(nightDisplayCustom.primary, '21:00 야간 5분 200원');
+  assert.equal(nightDisplayCustom.secondary, '기본가 5분 400원');
+
+  // 평시(주간)는 기존 한 줄 요금 유지
+  const d421Day = getLotTimeFeeStatus(dogok421, '14:00', WED);
+  const dayDisplay = formatLotFeeDisplay(dogok421, d421Day, { isNowTime: true, pickupTime: '14:00' });
+  assert.equal(dayDisplay.mode, 'default');
+  assert.equal(dayDisplay.primary, '기본 5분 400원 · 1시간 4,800원');
+  assert.equal(dayDisplay.secondary, '');
+
+  // ② 상세 시트 중복 문구 정리 (원본 데이터 값 불변)
+  const countMatches = (str, re) => (str.match(re) || []).length;
+
+  const daechi2Meta = formatLotDetailMeta(daechi2, daechi2.note);
+  const daechi2Combined = `${daechi2Meta.feeSummary} | ${daechi2Meta.operatingHours} | ${daechi2Meta.note}`;
+  assert.equal(countMatches(daechi2Combined, /일요일\s*12(?::00)?~24(?::00|시)\s*무료/g), 1, '대치2동 일요일 무료 1회만');
+
+  const hantiMeta = formatLotDetailMeta(hantiMarket, hantiMarket.note);
+  const hantiCombined = `${hantiMeta.feeSummary} | ${hantiMeta.operatingHours} | ${hantiMeta.note}`;
+  assert.equal(countMatches(hantiCombined, /주말·공휴일 무료/g), 1, '한티역 주말·공휴일 무료 1회만');
+
+  const eunmaMeta = formatLotDetailMeta(eunma, eunma.note);
+  const eunmaCombined = `${eunmaMeta.feeSummary} | ${eunmaMeta.operatingHours} | ${eunmaMeta.note}`;
+  assert.equal(countMatches(eunmaCombined, /2시간 넘으면/g), 1, '은마 2시간 넘으면 안내 1회만');
+
+  const yusujiMeta = formatLotDetailMeta(yusuji, yusuji.note);
+  const yusujiCombined = `${yusujiMeta.feeSummary} | ${yusujiMeta.operatingHours} | ${yusujiMeta.note}`;
+  assert.equal(countMatches(yusujiCombined, /토·공휴일 무료/g), 1, '대치유수지 토·공휴일 무료 1회만');
+
+  const dogok327Meta = formatLotDetailMeta(dogok327, dogok327.note);
+  const dogok327Combined = `${dogok327Meta.feeSummary} | ${dogok327Meta.operatingHours} | ${dogok327Meta.note}`;
+  assert.equal(countMatches(dogok327Combined, /20~08시 5분 200원/g), 1, '도곡로 327 야간 단가 1회만');
+
+  // ⑤ 운영시간 밖 · 0원 카드 짧은 단서 "현장 표지판 확인" 한 줄
+  const eunmaOff = getLotTimeFeeStatus(eunma, '06:35', WED);
+  assert.equal(eunmaOff.kind, 'free-offhours');
+  const offDisplay = formatLotFeeDisplay(eunma, eunmaOff, { isNowTime: true, pickupTime: '06:35' });
+  assert.equal(offDisplay.mode, 'free');
+  assert.equal(offDisplay.primary, '지금 0원');
+  assert.equal(offDisplay.secondary, '기본가 5분 300원');
+  assert.match(offDisplay.signNote, /현장 표지판 확인/);
+
+  // ④ 지도 배지 "지도에 n곳 표시 / 전체 m곳" 및 뷰포트 연동
+  assert.equal(formatParkingMapBadge(6, 27), '지도에 6곳 표시 / 전체 27곳');
+  assert.equal(formatParkingMapBadge(null, 16), '전체 16곳');
+  assert.equal(formatParkingMapBadge(99, 16), '지도에 16곳 표시 / 전체 16곳');
+
+  const vp = createSvgViewport({ centerLat: dataset.hubs[0].lat, centerLng: dataset.hubs[0].lng, zoom: 1.4 });
+  const visibleCount = countVisiblePointsInSvgViewport(vp, dataset.publicLots, {
+    containerWidth: 320,
+    containerHeight: 240,
+  });
+  assert.ok(visibleCount >= 1 && visibleCount <= dataset.publicLots.length);
+
+  const visibleEvents = [];
+  const host = createMiniElement('div');
+  const ctrl = mountInteractiveMap(host, {
+    mode: 'parking',
+    origin: dataset.hubs[0],
+    publicLots: dataset.publicLots,
+    privateLots: [],
+    layers: { cctv: false, parking: true, roadside: false },
+    apiKey: '',
+    onVisibleCountChange: (info) => visibleEvents.push(info),
+  });
+  assert.ok(visibleEvents.length >= 1, 'parking map must emit initial visible/total count');
+  const latest = visibleEvents[visibleEvents.length - 1];
+  assert.equal(latest.total, dataset.publicLots.length);
+  assert.ok(latest.visible >= 1 && latest.visible <= latest.total);
+  ctrl.destroy();
+
+  // 마크업·스타일 구조 검증 (①②③④⑤)
+  const mainSrc = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(appRoot, 'src/style.css'), 'utf8');
+
+  // ① 적용 단가 크게, 기본가 작게 보조
+  assert.match(mainSrc, /class="lot-fee-applied"/);
+  assert.match(mainSrc, /class="lot-fee-base"/);
+  assert.match(cssSrc, /\.lot-fee-line\.is-applied \.lot-fee-applied\s*\{[^}]*font-size:\s*15\.5px/s);
+  assert.match(cssSrc, /\.lot-fee-line\.is-applied \.lot-fee-base\s*\{[^}]*font-size:\s*11\.5px/s);
+
+  // ② 카드에서 중복 "○○:○○ 기준 …반영" 캡션 제거
+  const listFnStart = mainSrc.indexOf('function renderParkingResultsInner(');
+  const listFnEnd = mainSrc.indexOf('function updateParkingMapSummaryBadge(');
+  const listFnBody = mainSrc.slice(listFnStart, listFnEnd);
+  assert.doesNotMatch(listFnBody, /short-fees-cap/);
+  assert.match(listFnBody, /renderTimeFeeBadge\(lot,\s*pickupTime,\s*\{\s*compact:\s*true\s*\}\)/);
+
+  // ③ 헤더 요약 줄 항목 단위 nowrap
+  assert.match(mainSrc, /class="origin-sub-item">길가 허용/);
+  assert.match(cssSrc, /\.origin-sub-item\s*\{[^}]*white-space:\s*nowrap/s);
+
+  // ④ 지도 배지 "공영 N · 민영 M" 제거 및 formatParkingMapBadge 연동
+  assert.doesNotMatch(mainSrc, /공영 \$\{publicShown/);
+  assert.match(mainSrc, /formatParkingMapBadge/);
+
+  // ⑤ 운영시간 밖 · 0원 카드 "현장 표지판 확인" 한 줄
+  assert.match(mainSrc, /class="lot-sign-note"/);
+  assert.match(cssSrc, /\.lot-sign-note\s*\{/);
 });
