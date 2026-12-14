@@ -117,14 +117,8 @@ function memoPrefillFromItem(item) {
   };
 }
 
-// 저장 직후 후속: 첫 저장이면 홈 화면 추가 안내 1회, 그 다음 저장에서 리뷰 요청 1회.
+// 저장 직후 후속: 리뷰 요청 1회.
 function afterAcademySaved() {
-  if (!state.shortcutPrompted) {
-    state = { ...state, shortcutPrompted: true };
-    persist();
-    setTimeout(() => openShortcutGuideSheet(true), 0);
-    return;
-  }
   if (!state.reviewRequested) {
     state = { ...state, reviewRequested: true };
     persist();
@@ -330,21 +324,6 @@ function openAddChildSheet() {
       persist();
       return true;
     },
-  );
-}
-
-function openShortcutGuideSheet(afterSave = false) {
-  openSheet(
-    `<h2>${afterSave ? '저장했어요. 홈 화면에도 둘까요?' : '홈 화면에 바로가기 추가'}</h2>
-     <p style="margin:0 0 10px;color:var(--sub);font-size:14px">
-       ${afterSave ? '다음 상담 때 저장한 학원비를 바로 열 수 있어요.' : '상담 직후 바로 학원비 시세를 확인하려면 휴대폰 홈 화면에 추가해 두세요.'}
-     </p>
-     <ol style="margin:0 0 14px;padding-left:18px;font-size:14px;line-height:1.7">
-       <li>토스 앱 오른쪽 위 <strong>⋯ (더보기)</strong> 버튼을 눌러 주세요.</li>
-       <li>메뉴에서 <strong>홈 화면에 추가</strong>를 선택하세요.</li>
-       <li>홈 화면 아이콘으로 로그인 없이 바로 열 수 있어요.</li>
-     </ol>
-     <button type="button" class="btn primary full" data-close-sheet>확인했어요</button>`,
   );
 }
 
@@ -568,23 +547,6 @@ function renderMarketTab() {
             : ''
       }
     </section>
-
-    ${
-      !state.shortcutDismissed
-        ? `
-      <section class="shortcut-card">
-        <div>
-          <h3>홈 화면에 바로가기 두기</h3>
-          <p>학원 상담 갈 때 1초 만에 시세를 다시 열 수 있어요.</p>
-          <div style="margin-top:8px;display:flex;gap:6px">
-            <button type="button" class="btn tonal sm" id="openShortcutGuide">추가 방법 보기</button>
-            <button type="button" class="btn ghost sm" id="dismissShortcut">닫기</button>
-          </div>
-        </div>
-      </section>
-    `
-        : ''
-    }
   `;
 }
 
@@ -819,14 +781,6 @@ function renderMyTab() {
           : '<p class="empty">상담 때 들은 금액과 반 구성, 교재비·차량비 조건을 기록해 두세요.</p>'
       }
     </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>홈 화면 바로가기</h2>
-        <button type="button" class="btn ghost sm" id="openShortcutGuide">안내 보기</button>
-      </div>
-      <p style="margin:0;font-size:13px;color:var(--sub)">토스 우측 상단 <strong>⋯ → 홈 화면에 추가</strong>를 누르면 상담 전후 바로 열 수 있어요.</p>
-    </section>
   `;
 }
 
@@ -904,12 +858,6 @@ view.addEventListener('click', (e) => {
       quotedFee: parsed || 0,
       rankOutOf100: rank?.rankOutOf100 || null,
     });
-  }
-  if (btn.id === 'openShortcutGuide') return openShortcutGuideSheet();
-  if (btn.id === 'dismissShortcut') {
-    state = { ...state, shortcutDismissed: true };
-    persist();
-    return render();
   }
   if (btn.dataset.sSubj) {
     searchSubject = btn.dataset.sSubj;

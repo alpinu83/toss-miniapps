@@ -1681,3 +1681,30 @@ test('12/13: short fee chips follow pickup-time fee status (night 50%, off-hours
   assert.deepEqual(day.fees.map((f) => f.fee), base.map((f) => f.fee));
   assert.equal(applyTimeFeeToShortFees(undefined, night).fees.length, 0);
 });
+
+test('12/14: home-screen shortcut guide UI and state are removed, and legacy saved data loads cleanly', () => {
+  const reloaded = normalizeState(
+    {
+      myAcademy: { configured: true, name: '대치수학', lat: 37.4981, lng: 127.0626, pickupTime: '21:50' },
+      favoritePublicIds: ['pub-hangnyeoul'],
+      favoriteKakaoPlaces: [{ placeId: '100', placeUrl: 'https://place.map.kakao.com/100' }],
+      shortcutDismissed: true,
+    },
+    dataset.hubs[0],
+  );
+  assert.equal(reloaded.myAcademy.configured, true);
+  assert.equal(reloaded.myAcademy.name, '대치수학');
+  assert.deepEqual(reloaded.favoritePublicIds, ['pub-hangnyeoul']);
+  assert.equal(reloaded.favoriteKakaoPlaces.length, 1);
+  assert.equal('shortcutDismissed' in reloaded, false);
+  assert.equal('shortcutDismissed' in createInitialState(dataset.hubs[0]), false);
+
+  const mainSrc = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(appRoot, 'src/store.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(appRoot, 'src/style.css'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.join(appRoot, 'index.html'), 'utf8');
+  const combined = `${mainSrc}\n${storeSrc}\n${cssSrc}\n${htmlSrc}`;
+
+  assert.doesNotMatch(combined, /홈 화면/);
+  assert.doesNotMatch(combined, /openShortcutGuide|dismissShortcut|shortcutDismissed/);
+});
