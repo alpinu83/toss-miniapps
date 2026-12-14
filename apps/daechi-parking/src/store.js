@@ -4,7 +4,6 @@
 // - 즐겨찾는 주차장:
 //   * 공영주차장: 공공데이터 ID 저장
 //   * 민영(카카오맵) 주차장: 카카오 정책상 이름·주소·좌표 저장 금지! 오직 placeId와 placeUrl만 저장한다.
-// - 홈 화면 바로가기 안내 닫힘 여부
 
 export const STORAGE_KEY = 'daechi-parking:v1';
 
@@ -52,7 +51,6 @@ export function createInitialState(defaultHub) {
     favoritePublicIds: [],
     // 카카오 정책 준수: 오직 { placeId, placeUrl, savedAt }만 허용
     favoriteKakaoPlaces: [],
-    shortcutDismissed: false,
   };
 }
 
@@ -113,7 +111,6 @@ export function normalizeState(raw, defaultHub) {
     myAcademy,
     favoritePublicIds,
     favoriteKakaoPlaces,
-    shortcutDismissed: Boolean(raw.shortcutDismissed),
   };
 }
 

@@ -1,4 +1,4 @@
-// 기기 로컬 저장 상태 관리 (로그인 없음): 형제 프로필, 내 학원, 상담 메모, 바로가기 안내
+// 기기 로컬 저장 상태 관리 (로그인 없음): 형제 프로필, 내 학원, 상담 메모
 
 export const STORAGE_KEY = 'daechi-tuition:v1';
 
@@ -7,8 +7,6 @@ export function createInitialState() {
     children: [{ id: 'c_first', name: '첫째', grade: 'm2' }],
     savedAcademies: [],
     consultMemos: [],
-    shortcutDismissed: false,
-    shortcutPrompted: false, // 첫 저장 직후 "홈 화면에 추가" 안내를 한 번 보여 줬는지
     reviewRequested: false, // 리뷰 요청을 한 번 띄웠는지
   };
 }
@@ -70,8 +68,6 @@ export function normalizeState(raw) {
     children,
     savedAcademies,
     consultMemos,
-    shortcutDismissed: Boolean(raw.shortcutDismissed),
-    shortcutPrompted: Boolean(raw.shortcutPrompted),
     reviewRequested: Boolean(raw.reviewRequested),
   };
 }

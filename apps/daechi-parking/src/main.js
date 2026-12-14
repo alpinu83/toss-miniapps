@@ -992,21 +992,6 @@ function openLotDetailSheet(lot) {
   }
 }
 
-function openShortcutGuideSheet() {
-  openSheet(
-    `<h2>홈 화면에 바로가기 추가</h2>
-     <p style="margin:0 0 10px;color:var(--sub);font-size:14px">
-       하원 출발 전 1초 만에 대치동 합법 주차장과 단속 구역을 확인하려면 홈 화면에 추가해 두세요.
-     </p>
-     <ol style="margin:0 0 14px;padding-left:18px;font-size:14px;line-height:1.7">
-       <li>토스 앱 오른쪽 위 <strong>⋯ (더보기)</strong> 버튼을 눌러 주세요.</li>
-       <li>메뉴에서 <strong>홈 화면에 추가</strong>를 선택하세요.</li>
-       <li>등록한 내 학원·하원 시간 기준으로 바로 열려요.</li>
-     </ol>
-     <button type="button" class="btn primary full" data-close-sheet>확인했어요</button>`,
-  );
-}
-
 function getMergedLots() {
   const origin = getOrigin();
   const visibleKakao = hasKakaoSource() ? kakaoLivePlaces : [];
@@ -1365,21 +1350,6 @@ function renderParkingTab() {
       ${inactiveRoadsideHtml}
       <p class="disclaimer">출처: 공공데이터포털 강남구 주정차 허용 구역(data.go.kr 15037648, 데이터기준일 ${escapeHtml(META.datasetDates?.data15037648 || META.checkedDate)} · 확인일 ${escapeHtml(META.checkedDate)}). 도로 공사·임시 규제가 있을 수 있어 현장 표지판을 우선 확인해 주세요.</p>
     </section>
-
-    ${
-      !state.shortcutDismissed
-        ? `
-      <section class="card notice-card">
-        <div class="card-head">
-          <h3>홈 화면에 바로가기 두기</h3>
-          <button type="button" class="btn ghost sm" id="dismissShortcut">닫기</button>
-        </div>
-        <p style="margin:0 0 8px;font-size:13px;color:var(--sub)">하원 출발 전 한 번에 등록한 학원 기준 주차장과 단속 구역을 확인할 수 있어요.</p>
-        <button type="button" class="btn tonal sm" id="openShortcutGuide">홈 화면 추가 방법</button>
-      </section>
-    `
-        : ''
-    }
   `;
 }
 
@@ -1725,16 +1695,6 @@ function renderWarningTab() {
       </ul>
       <a class="btn primary full" href="${escapeHtml(ALERT_SVC.url)}" target="_blank" rel="noopener noreferrer">강남구 공식 서비스(별별강남) 가입 안내</a>
     </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>홈 화면 바로가기</h2>
-        <button type="button" class="btn ghost sm" id="openShortcutGuide">추가 방법</button>
-      </div>
-      <p style="margin:0;font-size:13px;color:var(--sub)">
-        현재 기준: <strong>${escapeHtml(origin.label)}</strong> · <strong>${escapeHtml(origin.timeBadgeLabel)}</strong>
-      </p>
-    </section>
   `;
 }
 
@@ -1805,12 +1765,6 @@ view.addEventListener('click', (e) => {
     btn.classList.toggle('on', searchHelpOpen);
     btn.setAttribute('aria-expanded', searchHelpOpen ? 'true' : 'false');
     return;
-  }
-  if (btn.id === 'openShortcutGuide') return openShortcutGuideSheet();
-  if (btn.id === 'dismissShortcut') {
-    state = { ...state, shortcutDismissed: true };
-    persist();
-    return render();
   }
   if (btn.dataset.retryKakao === '1') {
     refreshKakaoPrivateLots();

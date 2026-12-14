@@ -361,13 +361,33 @@ test('real data: same-name courses with different fees get labels, grouping keep
   assert.ok(labelled > 0);
 });
 
-test('store keeps one-time shortcut and review flags', () => {
-  const s = normalizeState({ ...createInitialState(), shortcutPrompted: true, reviewRequested: true });
-  assert.equal(s.shortcutPrompted, true);
+test('store keeps one-time review flag and ignores legacy shortcut fields safely', () => {
+  const s = normalizeState({
+    ...createInitialState(),
+    shortcutPrompted: true,
+    shortcutDismissed: true,
+    reviewRequested: true,
+  });
   assert.equal(s.reviewRequested, true);
+  assert.equal('shortcutPrompted' in s, false);
+  assert.equal('shortcutDismissed' in s, false);
   const fresh = normalizeState(null);
-  assert.equal(fresh.shortcutPrompted, false);
   assert.equal(fresh.reviewRequested, false);
+  assert.equal('shortcutPrompted' in fresh, false);
+  assert.equal('shortcutDismissed' in fresh, false);
+});
+
+test('12/14: home-screen shortcut guide UI and state are completely removed while review/share remain', () => {
+  const mainSrc = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(appRoot, 'src/store.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(appRoot, 'src/style.css'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.join(appRoot, 'index.html'), 'utf8');
+  const combined = `${mainSrc}\n${storeSrc}\n${cssSrc}\n${htmlSrc}`;
+
+  assert.doesNotMatch(combined, /홈 화면/);
+  assert.doesNotMatch(combined, /openShortcutGuide|dismissShortcut|shortcutPrompted|shortcutDismissed|shortcut-card/);
+  assert.match(mainSrc, /requestReviewOnce\(\)/);
+  assert.match(mainSrc, /shareScreen\(/);
 });
 
 test('policy: interstitial at most once per run, own-app share link only, analytics events present', () => {
