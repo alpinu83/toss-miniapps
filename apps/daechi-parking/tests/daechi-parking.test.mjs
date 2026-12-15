@@ -23,6 +23,8 @@ import {
   getNextRoadsideOpening,
   applyTimeFeeToShortFees,
   formatLotFeeDisplay,
+  extractOperatingHoursCore,
+  formatLotTimeFeeNote,
   formatLotDetailMeta,
 } from '../src/parking-logic.js';
 import {
@@ -1926,4 +1928,235 @@ test('12/15 copy polish ①②③④⑤: night applied fee first, deduped card/d
   // ⑤ 운영시간 밖 · 0원 카드 "현장 표지판 확인" 한 줄
   assert.match(mainSrc, /class="lot-sign-note"/);
   assert.match(cssSrc, /\.lot-sign-note\s*\{/);
+});
+
+test('12/15 PR #18 QA fix ①: off-hours detail explanation strips parenthetical suffix so free-day note appears once with no nested parens', () => {
+  const TUE = 2;
+  const SAT = 6;
+  const countMatches = (str, re) => (str.match(re) || []).length;
+
+  assert.equal(extractOperatingHoursCore('09:00~19:00 (평일 · 주말·공휴일 무료)'), '09:00~19:00');
+  assert.equal(extractOperatingHoursCore('09:00~19:00 (평일 · 토·공휴일 무료)'), '09:00~19:00');
+  assert.equal(extractOperatingHoursCore('09:00~19:00 (평일 기준 · 현장 표지판 확인)'), '09:00~19:00');
+  assert.equal(extractOperatingHoursCore('05:00~01:00'), '05:00~01:00');
+
+  const hantiMarket = dataset.publicLots.find((l) => l.id === 'pub-gncity-hanti-dogokmarket');
+  const yusuji = dataset.publicLots.find((l) => l.id === 'pub-1565220');
+  assert.ok(hantiMarket && yusuji);
+
+  // 1) 한티역 도곡시장 공영주차장(구): 평일 운영시간 밖(08:55) 상세 시트 전체 문구에서 "주말·공휴일 무료" 1회만, 괄호 겹침 없음
+  const hantiStatus = getLotTimeFeeStatus(hantiMarket, '08:55', TUE);
+  assert.equal(hantiStatus.kind, 'free-offhours');
+  const hantiNote = formatLotTimeFeeNote(hantiMarket, hantiStatus, '08:55');
+  const hantiMeta = formatLotDetailMeta(hantiMarket, hantiMarket.note);
+  assert.match(hantiNote, /평일 유료 운영시간 09:00~19:00 밖이에요\./);
+  assert.doesNotMatch(hantiNote, /\([^)]*\(/, 'nested parentheses must not appear in off-hours note');
+  assert.doesNotMatch(hantiNote, /주말·공휴일 무료/);
+  const hantiSheetCombined = `${hantiNote} | ${hantiMeta.feeSummary} | ${hantiMeta.operatingHours} | ${hantiMeta.note}`;
+  assert.equal(countMatches(hantiSheetCombined, /주말·공휴일 무료/g), 1, '한티역 상세 시트 전체에서 주말·공휴일 무료는 1회만');
+
+  // 2) 대치유수지체육공원(구): 평일 운영시간 밖(08:55) 상세 시트 전체 문구에서 "토·공휴일 무료" 1회만, 괄호 겹침 없음
+  const yusujiStatus = getLotTimeFeeStatus(yusuji, '08:55', TUE);
+  assert.equal(yusujiStatus.kind, 'free-offhours');
+  const yusujiNote = formatLotTimeFeeNote(yusuji, yusujiStatus, '08:55');
+  const yusujiMeta = formatLotDetailMeta(yusuji, yusuji.note);
+  assert.match(yusujiNote, /평일 유료 운영시간 09:00~19:00 밖이에요\./);
+  assert.doesNotMatch(yusujiNote, /\([^)]*\(/, 'nested parentheses must not appear in off-hours note');
+  assert.doesNotMatch(yusujiNote, /토·공휴일 무료/);
+  const yusujiSheetCombined = `${yusujiNote} | ${yusujiMeta.feeSummary} | ${yusujiMeta.operatingHours} | ${yusujiMeta.note}`;
+  assert.equal(countMatches(yusujiSheetCombined, /토·공휴일 무료/g), 1, '대치유수지 상세 시트 전체에서 토·공휴일 무료는 1회만');
+
+  // 3) 모든 노상 공영주차장(10곳)의 평일 운영시간 밖 설명문에 괄호 겹침이 없어야 함
+  const onStreetLots = dataset.publicLots.filter((l) => String(l.category || '').includes('노상'));
+  assert.ok(onStreetLots.length >= 10);
+  for (const lot of onStreetLots) {
+    const st = getLotTimeFeeStatus(lot, '21:50', TUE);
+    assert.equal(st.kind, 'free-offhours', `${lot.name} must be free-offhours at 21:50`);
+    const note = formatLotTimeFeeNote(lot, st, '21:50');
+    assert.match(note, /평일 유료 운영시간 09:00~19:00 밖이에요\./);
+    assert.doesNotMatch(note, /\([^)]*\(/, `${lot.name} must have no nested parens`);
+  }
+
+  // 주말 무료 detailNote·야간 감면·주말 표지판 확인 문구 유지
+  const hantiSat = getLotTimeFeeStatus(hantiMarket, '14:00', SAT);
+  assert.match(formatLotTimeFeeNote(hantiMarket, hantiSat, '14:00'), /주말·공휴일 무료 주차장/);
+  const dogok421 = dataset.publicLots.find((l) => l.id === 'pub-173447');
+  assert.match(formatLotTimeFeeNote(dogok421, getLotTimeFeeStatus(dogok421, '21:00', TUE), '21:00'), /50% 자동 감면/);
+  const eunma = dataset.publicLots.find((l) => l.id === 'pub-1568804');
+  assert.match(formatLotTimeFeeNote(eunma, getLotTimeFeeStatus(eunma, '14:00', SAT), '14:00'), /주말·공휴일 요금은 현장 표지판/);
+
+  // main.js가 formatLotTimeFeeNote를 사용하고 기존 괄호 중첩 인용을 제거했는지 검증
+  const mainSrc = fs.readFileSync(path.join(appRoot, 'src/main.js'), 'utf8');
+  assert.match(mainSrc, /formatLotTimeFeeNote\(lot,\s*timeFee,\s*origin\.pickupTime\)/);
+  assert.doesNotMatch(mainSrc, /평일 유료 운영시간\(\$\{lot\.operatingHours\}\)/);
+});
+
+test('12/15 PR #18 QA fix ②: dragging starting on a map marker does not open detail sheet (only taps do) on Kakao and SVG maps', async () => {
+  // 1) Kakao 지도 엔진: 마커 위 드래그(포인터 이동 / 터치 이동 / 카카오 dragstart~dragend) 후 trailing click 무시, 탭은 정상 열림
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const mapEvents = new Map();
+  const overlayContents = [];
+  let kakaoCenter = { lat: 37.4981, lng: 127.0626 };
+  let kakaoLevel = 5;
+  const makeLatLng = (lat, lng) => ({ getLat: () => lat, getLng: () => lng });
+
+  globalThis.window = {
+    kakao: {
+      maps: {
+        LatLng: function LatLng(lat, lng) {
+          return makeLatLng(lat, lng);
+        },
+        Map: function KakaoMap(_host, opts) {
+          kakaoCenter = { lat: opts.center.getLat(), lng: opts.center.getLng() };
+          kakaoLevel = opts.level;
+          return {
+            setDraggable() {},
+            setZoomable() {},
+            getLevel: () => kakaoLevel,
+            getCenter: () => makeLatLng(kakaoCenter.lat, kakaoCenter.lng),
+            getBounds: () => ({
+              getSouthWest: () => makeLatLng(kakaoCenter.lat - 0.01, kakaoCenter.lng - 0.01),
+              getNorthEast: () => makeLatLng(kakaoCenter.lat + 0.01, kakaoCenter.lng + 0.01),
+            }),
+            setLevel(lv) {
+              kakaoLevel = lv;
+            },
+            setCenter(pos) {
+              kakaoCenter = { lat: pos.getLat(), lng: pos.getLng() };
+            },
+            relayout() {},
+          };
+        },
+        CustomOverlay: function CustomOverlay(opts) {
+          if (opts?.content) overlayContents.push(opts.content);
+          let bound = null;
+          return {
+            setMap(m) {
+              bound = m;
+            },
+            getMap: () => bound,
+          };
+        },
+        Circle: function Circle() {
+          return { setMap() {}, getMap: () => ({}) };
+        },
+        event: {
+          addListener(_map, name, fn) {
+            if (!mapEvents.has(name)) mapEvents.set(name, []);
+            mapEvents.get(name).push(fn);
+          },
+        },
+      },
+    },
+  };
+  globalThis.document = {
+    createElement: (tag) => createMiniElement(tag),
+  };
+
+  try {
+    const container = createMiniElement('div');
+    const selected = [];
+    const lotA = dataset.publicLots[0];
+    const ctrl = mountInteractiveMap(container, {
+      mode: 'parking',
+      origin: dataset.hubs[0],
+      publicLots: [lotA],
+      privateLots: [],
+      layers: { cctv: false, parking: true, roadside: false },
+      apiKey: 'mock-key',
+      onSelectPin: (pin) => selected.push(pin),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.getEngine(), 'kakao');
+
+    const pinDom = overlayContents.find((el) => String(el.className || '').includes('kmap-pin'));
+    assert.ok(pinDom, 'Kakao parking marker DOM must be created');
+    const kakaoHost = container.querySelector('[data-kakao-host]');
+
+    // (a) 일반 탭 (<= 6px): 시트 열림
+    kakaoHost.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, target: pinDom });
+    pinDom.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+    kakaoHost.dispatch('pointerup', { pointerId: 1, button: 0, clientX: 102, clientY: 101, target: pinDom });
+    pinDom.dispatch('pointerup', { pointerId: 1, button: 0, clientX: 102, clientY: 101 });
+    pinDom.dispatch('click', { detail: 1, clientX: 102, clientY: 101 });
+    assert.deepEqual(selected, [{ kind: 'parking', id: lotA.id }], 'clean tap on marker must open detail');
+
+    // (b) 마커 위 포인터 끌기 (> 6px) 뒤 trailing click: 시트 안 열림
+    selected.length = 0;
+    kakaoHost.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 100, clientY: 100, target: pinDom });
+    pinDom.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 100, clientY: 100 });
+    kakaoHost.dispatch('pointermove', { pointerId: 2, clientX: 145, clientY: 112, target: pinDom });
+    pinDom.dispatch('pointermove', { pointerId: 2, clientX: 145, clientY: 112 });
+    kakaoHost.dispatch('pointerup', { pointerId: 2, button: 0, clientX: 145, clientY: 112, target: pinDom });
+    pinDom.dispatch('pointerup', { pointerId: 2, button: 0, clientX: 145, clientY: 112 });
+    pinDom.dispatch('click', { detail: 1, clientX: 145, clientY: 112 });
+    assert.deepEqual(selected, [], 'pointer drag starting on Kakao marker must NOT open detail sheet');
+
+    // (c) 카카오 Map dragstart -> dragend 직후 trailing click: 시트 안 열림
+    for (const fn of mapEvents.get('dragstart') || []) fn();
+    for (const fn of mapEvents.get('dragend') || []) fn();
+    pinDom.dispatch('click', { detail: 1, clientX: 120, clientY: 120 });
+    assert.deepEqual(selected, [], 'trailing click after Kakao map dragend must NOT open detail sheet');
+
+    // (d) 터치 끌기(> 6px) 직후 trailing click: 시트 안 열림
+    kakaoHost.dispatch('touchstart', { touches: [{ clientX: 80, clientY: 80 }] });
+    pinDom.dispatch('touchstart', { touches: [{ clientX: 80, clientY: 80 }] });
+    kakaoHost.dispatch('touchmove', { touches: [{ clientX: 130, clientY: 85 }] });
+    pinDom.dispatch('touchmove', { touches: [{ clientX: 130, clientY: 85 }] });
+    kakaoHost.dispatch('touchend', { touches: [], changedTouches: [{ clientX: 130, clientY: 85 }] });
+    pinDom.dispatch('touchend', { touches: [], changedTouches: [{ clientX: 130, clientY: 85 }] });
+    pinDom.dispatch('click', { detail: 1, clientX: 130, clientY: 85 });
+    assert.deepEqual(selected, [], 'touch drag starting on Kakao marker must NOT open detail sheet');
+
+    // (e) 드래그 끝난 직후 새 의도적 탭(pointerdown -> pointerup <= 6px -> click): 즉시 시트 열림
+    kakaoHost.dispatch('pointerdown', { pointerId: 3, button: 0, clientX: 150, clientY: 150, target: pinDom });
+    pinDom.dispatch('pointerdown', { pointerId: 3, button: 0, clientX: 150, clientY: 150 });
+    kakaoHost.dispatch('pointerup', { pointerId: 3, button: 0, clientX: 151, clientY: 150, target: pinDom });
+    pinDom.dispatch('pointerup', { pointerId: 3, button: 0, clientX: 151, clientY: 150 });
+    pinDom.dispatch('click', { detail: 1, clientX: 151, clientY: 150 });
+    assert.deepEqual(selected, [{ kind: 'parking', id: lotA.id }], 'fresh tap after drag must still open detail');
+
+    ctrl.destroy();
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+
+  // 2) SVG 예비 지도 엔진: 핀 위에서 끌기 시 지도 이동되고 시트 안 열림, 탭일 때만 열림
+  const svgContainer = createMiniElement('div');
+  const svgSelected = [];
+  const lotB = dataset.publicLots[0];
+  const svgCtrl = mountInteractiveMap(svgContainer, {
+    mode: 'parking',
+    origin: dataset.hubs[0],
+    publicLots: [lotB],
+    privateLots: [],
+    layers: { cctv: false, parking: true, roadside: false },
+    apiKey: '',
+    onSelectPin: (pin) => svgSelected.push(pin),
+  });
+  const svgHost = svgContainer.querySelector('[data-svg-host]');
+  const fakePinTarget = {
+    closest: (sel) => (sel === '[data-map-pin]' ? { dataset: { mapPin: `parking:${lotB.id}` } } : null),
+  };
+
+  // (a) SVG 핀 위에서 끌기: 뷰포트 이동 + trailing click 무시
+  const beforeCenter = svgCtrl.getCenter();
+  svgHost.dispatch('pointerdown', { pointerId: 10, button: 0, clientX: 120, clientY: 120, target: fakePinTarget });
+  svgHost.dispatch('pointermove', { pointerId: 10, clientX: 185, clientY: 150, target: fakePinTarget });
+  svgHost.dispatch('pointerup', { pointerId: 10, button: 0, clientX: 185, clientY: 150, target: fakePinTarget });
+  svgHost.dispatch('click', { target: fakePinTarget });
+  assert.notDeepEqual(svgCtrl.getCenter(), beforeCenter, 'dragging starting on SVG pin must still pan the map');
+  assert.deepEqual(svgSelected, [], 'dragging starting on SVG pin must NOT open detail sheet');
+
+  // (b) SVG 핀 위에서 새 탭: 시트 정상 열림
+  svgHost.dispatch('pointerdown', { pointerId: 11, button: 0, clientX: 120, clientY: 120, target: fakePinTarget });
+  svgHost.dispatch('pointerup', { pointerId: 11, button: 0, clientX: 122, clientY: 121, target: fakePinTarget });
+  svgHost.dispatch('click', { target: fakePinTarget });
+  assert.deepEqual(svgSelected, [{ kind: 'parking', id: lotB.id }], 'clean tap on SVG pin must open detail');
+
+  svgCtrl.destroy();
 });

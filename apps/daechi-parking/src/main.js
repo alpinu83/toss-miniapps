@@ -31,6 +31,7 @@ import {
   getNextRoadsideOpening,
   applyTimeFeeToShortFees,
   formatLotFeeDisplay,
+  formatLotTimeFeeNote,
   formatLotDetailMeta,
 } from './parking-logic.js';
 import {
@@ -873,15 +874,7 @@ function openLotDetailSheet(lot) {
   const kakaoUrl = isKakao ? getKakaoPlaceUrl(lot) : '';
   const directionsUrl = !isKakao ? getKakaoDirectionsUrl(lot) : '';
   const timeFee = !isKakao ? getLotTimeFeeStatus(lot, origin.pickupTime) : { kind: null };
-  const timeFeeNote =
-    timeFee.detailNote ||
-    (timeFee.kind === 'free-offhours'
-      ? `${origin.pickupTime}은 이 노상 주차장의 평일 유료 운영시간(${lot.operatingHours}) 밖이에요. 강남구 조례상 운영시간 밖에는 요금을 받지 않을 수 있어 0원으로 봤어요. 현장 표지판을 먼저 확인해 주세요.`
-      : timeFee.kind === 'night-discount'
-        ? `강남구 구영 공영노외 주차장(1~3급지)은 20:00~다음 날 08:00 요금을 50% 자동 감면해요(2026.7.16 시행, 강남구 공지). 월 정기권은 제외예요.`
-        : timeFee.kind === 'weekend-check'
-          ? '데이터의 유료 운영시간은 평일 기준이에요. 주말·공휴일 요금은 현장 표지판을 확인해 주세요.'
-          : '');
+  const timeFeeNote = !isKakao ? formatLotTimeFeeNote(lot, timeFee, origin.pickupTime) : '';
   logEvent('parking_detail_view', { kind: isKakao ? 'private' : 'public' });
 
   const detailFees = !isKakao ? renderShortFeeChips(lot, timeFee) : { adjusted: false, chips: '' };

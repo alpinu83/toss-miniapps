@@ -739,6 +739,40 @@ function stripMatchedPhraseFromText(text, shownNormalizedSet) {
 }
 
 /**
+ * 운영시간 문자열에서 괄호 부가 설명을 떼고 핵심 시간 구간만 추출한다.
+ * 예: "09:00~19:00 (평일 · 토·공휴일 무료)" -> "09:00~19:00"
+ */
+export function extractOperatingHoursCore(operatingHours) {
+  const raw = String(operatingHours || '').trim();
+  if (!raw) return '';
+  const { head } = splitOuterParen(raw);
+  const cleaned = (head || raw).replace(/\s*\([^)]*\)/g, '').trim();
+  return cleaned || raw;
+}
+
+/**
+ * 상세 시트 상단 시간대 요금 설명문 생성.
+ * - 노상 평일 운영시간 밖: 운영시간의 괄호 부가 조건(예: "토·공휴일 무료")을 다시 인용하지 않고
+ *   시간 구간만 넣어 중복 표기와 괄호 겹침("평일 유료 운영시간(09:00~19:00 (...))")을 방지한다.
+ */
+export function formatLotTimeFeeNote(lot, timeFee, pickupTime) {
+  if (!timeFee || !timeFee.kind) return '';
+  if (timeFee.detailNote) return timeFee.detailNote;
+  if (timeFee.kind === 'free-offhours') {
+    const hoursCore = extractOperatingHoursCore(lot?.operatingHours);
+    const hoursText = hoursCore ? ` ${hoursCore}` : '';
+    return `${pickupTime}은 이 노상 주차장의 평일 유료 운영시간${hoursText} 밖이에요. 강남구 조례상 운영시간 밖에는 요금을 받지 않을 수 있어 0원으로 봤어요. 현장 표지판을 먼저 확인해 주세요.`;
+  }
+  if (timeFee.kind === 'night-discount') {
+    return '강남구 구영 공영노외 주차장(1~3급지)은 20:00~다음 날 08:00 요금을 50% 자동 감면해요(2026.7.16 시행, 강남구 공지). 월 정기권은 제외예요.';
+  }
+  if (timeFee.kind === 'weekend-check') {
+    return '데이터의 유료 운영시간은 평일 기준이에요. 주말·공휴일 요금은 현장 표지판을 확인해 주세요.';
+  }
+  return '';
+}
+
+/**
  * 상세 시트 하단 안내(요금 기준 · 운영시간 · 참고 메모)에서 같은 조건 문구가 중복 노출되지 않도록 정리한다.
  * 원본 parking-data.json 값은 변경하지 않고 표시 문자열만 중복 제거한다.
  */

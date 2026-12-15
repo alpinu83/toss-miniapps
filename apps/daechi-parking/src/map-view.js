@@ -455,14 +455,83 @@ export function renderDaechiMap(options) {
   `;
 }
 
-function buildKakaoMarkerDom({ className, text, title, selected = false, onClick }) {
+const PIN_DRAG_THRESHOLD_PX = 6;
+const PIN_DRAG_SUPPRESS_MS = 400;
+
+function hasExceededDragThreshold(start, x, y) {
+  return (
+    Boolean(start) &&
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Math.hypot(x - start.x, y - start.y) > PIN_DRAG_THRESHOLD_PX
+  );
+}
+
+function buildKakaoMarkerDom({ className, text, title, selected = false, onClick, shouldIgnoreClick }) {
   const el = document.createElement('button');
   el.type = 'button';
   el.className = `kmap-pin ${className}${selected ? ' is-selected' : ''}`;
   el.textContent = text;
   if (title) el.setAttribute('aria-label', title);
+
+  let downPos = null;
+  const markStart = (x, y) => {
+    downPos = Number.isFinite(x) && Number.isFinite(y) ? { x, y, moved: false } : null;
+  };
+  const markMove = (x, y) => {
+    if (hasExceededDragThreshold(downPos, x, y)) {
+      downPos.moved = true;
+    }
+  };
+
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    markStart(e.clientX, e.clientY);
+  });
+  el.addEventListener('pointermove', (e) => {
+    markMove(e.clientX, e.clientY);
+  });
+  el.addEventListener('pointerup', (e) => {
+    markMove(e.clientX, e.clientY);
+  });
+  el.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches && e.touches.length === 1) {
+        markStart(e.touches[0].clientX, e.touches[0].clientY);
+      } else if (e.touches && e.touches.length > 1) {
+        downPos = { x: 0, y: 0, moved: true };
+      }
+    },
+    { passive: true },
+  );
+  el.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches && e.touches.length === 1) {
+        markMove(e.touches[0].clientX, e.touches[0].clientY);
+      } else if (e.touches && e.touches.length > 1 && downPos) {
+        downPos.moved = true;
+      }
+    },
+    { passive: true },
+  );
+  el.addEventListener(
+    'touchend',
+    (e) => {
+      const t = e.changedTouches?.[0];
+      if (t) markMove(t.clientX, t.clientY);
+    },
+    { passive: true },
+  );
+
   el.addEventListener('click', (e) => {
     e.stopPropagation();
+    const draggedOnPin =
+      Boolean(downPos?.moved) ||
+      (e.detail !== 0 && hasExceededDragThreshold(downPos, e.clientX, e.clientY));
+    downPos = null;
+    if (draggedOnPin || (typeof shouldIgnoreClick === 'function' && shouldIgnoreClick())) return;
     if (typeof onClick === 'function') onClick();
   });
   return el;
@@ -510,10 +579,26 @@ export function mountInteractiveMap(
   let programmaticMove = false;
   let programmaticTimer = null;
   let suppressTapUntil = 0;
+  let kakaoDragging = false;
+  let suppressPinClickUntil = 0;
   let currentLayers = { ...layers };
   let currentSelectedPinId = selectedPinId;
   let currentPickupTime = pickupTime;
   let pickCrosshairVisible = mode === 'picker';
+
+  function markPinDrag(ms = PIN_DRAG_SUPPRESS_MS) {
+    suppressPinClickUntil = Math.max(suppressPinClickUntil, Date.now() + Math.max(0, Number(ms) || 0));
+  }
+
+  function clearPinDragSuppression() {
+    if (!kakaoDragging) {
+      suppressPinClickUntil = 0;
+    }
+  }
+
+  function shouldIgnorePinClick() {
+    return kakaoDragging || Date.now() < suppressPinClickUntil;
+  }
 
   function getAutoFitTargets() {
     if (mode === 'parking') {
@@ -895,6 +980,7 @@ export function mountInteractiveMap(
           title: c.location,
           selected: sel,
           onClick: () => onSelectPin?.({ kind: 'cctv', id: c.id }),
+          shouldIgnoreClick: shouldIgnorePinClick,
         });
         const ov = new maps.CustomOverlay({
           position: new maps.LatLng(c.lat, c.lng),
@@ -919,6 +1005,7 @@ export function mountInteractiveMap(
           title: z.name,
           selected: sel,
           onClick: () => onSelectPin?.({ kind: 'roadside', id: z.id }),
+          shouldIgnoreClick: shouldIgnorePinClick,
         });
         const ov = new maps.CustomOverlay({
           position: new maps.LatLng(z.lat, z.lng),
@@ -942,6 +1029,7 @@ export function mountInteractiveMap(
           title: lot.name,
           selected: sel,
           onClick: () => onSelectPin?.({ kind: 'parking', id: lot.id }),
+          shouldIgnoreClick: shouldIgnorePinClick,
         });
         const ov = new maps.CustomOverlay({
           position: new maps.LatLng(lot.lat, lot.lng),
@@ -962,6 +1050,7 @@ export function mountInteractiveMap(
           title: lot.name,
           selected: sel,
           onClick: () => onSelectPin?.({ kind: 'parking', id: lot.id }),
+          shouldIgnoreClick: shouldIgnorePinClick,
         });
         const ov = new maps.CustomOverlay({
           position: new maps.LatLng(lot.lat, lot.lng),
@@ -1030,8 +1119,9 @@ export function mountInteractiveMap(
   }
 
   svgHost.addEventListener('pointerdown', (e) => {
-    if (mode !== 'picker' && e.target.closest('[data-map-pin]')) return;
     if (e.button !== undefined && e.button !== 0) return;
+    const startedOnPin = Boolean(e.target?.closest?.('[data-map-pin]'));
+    clearPinDragSuppression();
     dragState = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -1039,19 +1129,33 @@ export function mountInteractiveMap(
       lastX: e.clientX,
       lastY: e.clientY,
       moved: false,
+      startedOnPin,
+      captured: false,
     };
-    try {
-      svgHost.setPointerCapture(e.pointerId);
-    } catch {}
-    startLongPress(e.clientX, e.clientY, clientPointToSvgCoord);
+    if (!startedOnPin) {
+      try {
+        svgHost.setPointerCapture(e.pointerId);
+        dragState.captured = true;
+      } catch {}
+    }
+    if (!startedOnPin || mode === 'picker') {
+      startLongPress(e.clientX, e.clientY, clientPointToSvgCoord);
+    }
   });
 
   svgHost.addEventListener('pointermove', (e) => {
     if (!dragState || e.pointerId !== dragState.pointerId || pinchState) return;
     const totalDist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
-    if (totalDist > 6) {
+    if (totalDist > PIN_DRAG_THRESHOLD_PX) {
       dragState.moved = true;
+      markPinDrag();
       clearLongPress();
+      if (!dragState.captured) {
+        try {
+          svgHost.setPointerCapture(e.pointerId);
+          dragState.captured = true;
+        } catch {}
+      }
     }
     if (!dragState.moved) return;
     const rect = svgHost.getBoundingClientRect();
@@ -1071,7 +1175,15 @@ export function mountInteractiveMap(
   svgHost.addEventListener('pointerup', (e) => {
     clearLongPress();
     if (!dragState || e.pointerId !== dragState.pointerId) return;
-    const wasTap = !dragState.moved;
+    const moved =
+      dragState.moved ||
+      (Number.isFinite(e.clientX) &&
+        Number.isFinite(e.clientY) &&
+        Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) > PIN_DRAG_THRESHOLD_PX);
+    if (moved) {
+      markPinDrag();
+    }
+    const wasTap = !moved;
     dragState = null;
     if (wasTap && mode === 'picker' && Date.now() >= suppressTapUntil) {
       clearProgrammaticMove();
@@ -1086,6 +1198,9 @@ export function mountInteractiveMap(
 
   svgHost.addEventListener('pointercancel', () => {
     clearLongPress();
+    if (dragState?.moved) {
+      markPinDrag();
+    }
     dragState = null;
   });
 
@@ -1094,6 +1209,7 @@ export function mountInteractiveMap(
     (e) => {
       if (e.touches.length === 2) {
         clearLongPress();
+        markPinDrag();
         dragState = null;
         const [t1, t2] = e.touches;
         pinchState = {
@@ -1152,6 +1268,7 @@ export function mountInteractiveMap(
   );
 
   svgHost.addEventListener('click', (e) => {
+    if (shouldIgnorePinClick()) return;
     const pinEl = e.target.closest('[data-map-pin]');
     if (!pinEl) return;
     const rawPin = String(pinEl.dataset.mapPin || '');
@@ -1235,8 +1352,10 @@ export function mountInteractiveMap(
     }
   });
 
-  // ---------- 카카오 지도 길게 누르기 지원 ----------
+  // ---------- 카카오 지도 길게 누르기 및 마커 끌기/탭 구분 지원 ----------
   let kakaoPressStart = null;
+  let kakaoPointerGesture = null;
+  let kakaoTouchGesture = null;
   function kakaoPointToCoord(clientX, clientY) {
     if (!kakaoMap || !kakaoInstance) return null;
     const rect = kakaoHost.getBoundingClientRect();
@@ -1251,26 +1370,123 @@ export function mountInteractiveMap(
     };
   }
 
-  kakaoHost.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.kmap-pin')) return;
-    kakaoPressStart = { x: e.clientX, y: e.clientY };
-    startLongPress(e.clientX, e.clientY, kakaoPointToCoord);
-  });
-  kakaoHost.addEventListener('pointermove', (e) => {
-    if (!kakaoPressStart) return;
-    if (Math.hypot(e.clientX - kakaoPressStart.x, e.clientY - kakaoPressStart.y) > 8) {
+  kakaoHost.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      clearPinDragSuppression();
+      kakaoPointerGesture =
+        Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+          ? { pointerId: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
+          : null;
+      if (e.target?.closest?.('.kmap-pin')) return;
+      kakaoPressStart = { x: e.clientX, y: e.clientY };
+      startLongPress(e.clientX, e.clientY, kakaoPointToCoord);
+    },
+    { capture: true },
+  );
+  kakaoHost.addEventListener(
+    'pointermove',
+    (e) => {
+      if (
+        kakaoPointerGesture &&
+        (kakaoPointerGesture.pointerId === undefined || e.pointerId === kakaoPointerGesture.pointerId) &&
+        hasExceededDragThreshold(kakaoPointerGesture, e.clientX, e.clientY)
+      ) {
+        kakaoPointerGesture.moved = true;
+        markPinDrag();
+      }
+      if (!kakaoPressStart) return;
+      if (Math.hypot(e.clientX - kakaoPressStart.x, e.clientY - kakaoPressStart.y) > 8) {
+        clearLongPress();
+        kakaoPressStart = null;
+      }
+    },
+    { capture: true },
+  );
+  kakaoHost.addEventListener(
+    'pointerup',
+    (e) => {
+      if (
+        kakaoPointerGesture &&
+        (kakaoPointerGesture.pointerId === undefined || e.pointerId === kakaoPointerGesture.pointerId)
+      ) {
+        if (kakaoPointerGesture.moved || hasExceededDragThreshold(kakaoPointerGesture, e.clientX, e.clientY)) {
+          markPinDrag();
+        }
+        kakaoPointerGesture = null;
+      }
       clearLongPress();
       kakaoPressStart = null;
-    }
-  });
-  kakaoHost.addEventListener('pointerup', () => {
-    clearLongPress();
-    kakaoPressStart = null;
-  });
-  kakaoHost.addEventListener('pointercancel', () => {
-    clearLongPress();
-    kakaoPressStart = null;
-  });
+    },
+    { capture: true },
+  );
+  kakaoHost.addEventListener(
+    'pointercancel',
+    () => {
+      if (kakaoPointerGesture?.moved) {
+        markPinDrag();
+      }
+      kakaoPointerGesture = null;
+      clearLongPress();
+      kakaoPressStart = null;
+    },
+    { capture: true },
+  );
+  kakaoHost.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches && e.touches.length >= 2) {
+        kakaoTouchGesture = null;
+        markPinDrag();
+      } else if (e.touches && e.touches.length === 1) {
+        clearPinDragSuppression();
+        kakaoTouchGesture = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          moved: false,
+        };
+      }
+    },
+    { capture: true, passive: true },
+  );
+  kakaoHost.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches && e.touches.length >= 2) {
+        markPinDrag();
+      } else if (kakaoTouchGesture && e.touches && e.touches.length === 1) {
+        if (hasExceededDragThreshold(kakaoTouchGesture, e.touches[0].clientX, e.touches[0].clientY)) {
+          kakaoTouchGesture.moved = true;
+          markPinDrag();
+        }
+      }
+    },
+    { capture: true, passive: true },
+  );
+  kakaoHost.addEventListener(
+    'touchend',
+    (e) => {
+      if (kakaoTouchGesture) {
+        const t = e.changedTouches?.[0];
+        if (kakaoTouchGesture.moved || (t && hasExceededDragThreshold(kakaoTouchGesture, t.clientX, t.clientY))) {
+          markPinDrag();
+        }
+        kakaoTouchGesture = null;
+      }
+    },
+    { capture: true, passive: true },
+  );
+  kakaoHost.addEventListener(
+    'touchcancel',
+    () => {
+      if (kakaoTouchGesture?.moved) {
+        markPinDrag();
+      }
+      kakaoTouchGesture = null;
+    },
+    { capture: true, passive: true },
+  );
 
   // ---------- 카카오 지도 SDK 로드 & 초기화 ----------
   async function tryLoadKakaoMap() {
@@ -1312,9 +1528,18 @@ export function mountInteractiveMap(
 
       if (kakao.maps.event && typeof kakao.maps.event.addListener === 'function') {
         kakao.maps.event.addListener(map, 'dragstart', () => {
+          kakaoDragging = true;
+          markPinDrag();
           userHasInteracted = true;
           clearProgrammaticMove();
           hasExplicitCenter = false;
+        });
+        kakao.maps.event.addListener(map, 'drag', () => {
+          markPinDrag();
+        });
+        kakao.maps.event.addListener(map, 'dragend', () => {
+          kakaoDragging = false;
+          markPinDrag();
         });
         kakao.maps.event.addListener(map, 'zoom_changed', () => {
           if (!programmaticMove) userHasInteracted = true;
